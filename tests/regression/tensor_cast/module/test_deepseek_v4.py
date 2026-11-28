@@ -29,8 +29,12 @@ import tensor_cast.performance_model.builtin_model  # noqa: F401 — register V4
 
 from tensor_cast.core.quantization.config import create_attention_quant_config
 from tensor_cast.core.quantization.datatypes import QuantizeAttentionAction
+from tensor_cast.device import DeviceProfile, TEST_DEVICE
 from tensor_cast.performance_model import _rmsnorm_ops
-from tensor_cast.performance_model.builtin_model.deepseek_v4 import _safe_max_int
+from tensor_cast.performance_model.builtin_model.deepseek_v4 import (
+    _safe_max_int,
+)
+from tensor_cast.performance_model.op_estimator_registry import get_op_estimator
 from tensor_cast.transformers.builtin_model.deepseek_v4 import (
     DeepseekV4Compressor,
     DeepseekV4Config,
@@ -56,9 +60,9 @@ from tensor_cast.layers.mla import (
     MultiheadLatentAttentionBase,
 )
 from tensor_cast.model_config import LinearQuantConfig, MlaConfig
+from tensor_cast.performance_model.bound_analyzer import StatsKey
 from tensor_cast.performance_model.op_invoke_info import is_hif8_op_from_info, OpInvokeInfo
 from tensor_cast.quantize_utils import LinearQuantType
-from tensor_cast.device import TEST_DEVICE
 from tensor_cast.utils import SimFormat
 from tensor_cast.performance_model.analytic import AnalyticPerformanceModel
 from tensor_cast.performance_model.utils import is_hif8_op
@@ -764,6 +768,7 @@ class TestDeepseekV4SparseAttention(unittest.TestCase):
         assert wrapper.compress_ratio == 0
         assert wrapper.use_indexer is False
         assert wrapper.use_compressor is False
+        assert wrapper.qk_rope_head_dim == 64
 
     def test_v4_attention_wrapper_with_compressor(self):
         """Test V4 attention wrapper with compressor (ratio=4)."""
@@ -831,7 +836,8 @@ class TestDeepseekV4SparseAttention(unittest.TestCase):
             query_lens=torch.tensor([5], dtype=torch.long),
             slot_mapping=torch.tensor([0, 1, 2, 3, 4], dtype=torch.long),
         )
-        kv_cache = torch.randn(1, 4, 4)
+        kv_cache = torch.randn(2, 4, 4)
+        scatter_calls = []
 
         def _dynamic_quantize_symmetric(x, *_args, **_kwargs):
             return x, torch.ones(1, dtype=torch.float32, device=x.device)
@@ -844,11 +850,15 @@ class TestDeepseekV4SparseAttention(unittest.TestCase):
             assert _kwargs["query_lens"] is attention_meta.query_lens
             return q
 
+        def _scatter_full_prefill(update, cache, indices, *_args):
+            scatter_calls.append((update, cache, indices))
+            return kv_cache
+
         with (
             patch("torch.ops.tensor_cast.rms_norm", side_effect=lambda x, *_args, **_kwargs: x),
             patch("torch.ops.tensor_cast.apply_rope_inplace", side_effect=lambda *_args, **_kwargs: None),
             patch("torch.ops.tensor_cast.dynamic_quantize_symmetric", side_effect=_dynamic_quantize_symmetric),
-            patch("torch.ops.tensor_cast.scatter_nd_update_mla", side_effect=lambda _kv, cache, *_args: cache),
+            patch("torch.ops.tensor_cast.scatter_nd_update_mla", side_effect=_scatter_full_prefill),
             patch("torch.ops.tensor_cast.sparse_attn_sharedkv", side_effect=_sparse_attn_sharedkv),
         ):
             result, cache = wrapper(
@@ -861,6 +871,69 @@ class TestDeepseekV4SparseAttention(unittest.TestCase):
 
         assert result.shape == hidden_states.shape
         assert cache is None
+        assert len(scatter_calls) == 1
+        update, paged_cache, indices = scatter_calls[0]
+        assert update.shape == (5, 1, 4)
+        assert paged_cache.shape == (2, 4, 1, 4)
+        assert indices.shape == (5, 2)
+        assert indices.dtype == torch.int32
+
+    def test_v4_prefill_scatter_keeps_all_8070_rows(self):
+        inner = self._create_tiny_forward_inner_module()
+        mla_config = MlaConfig(module_name="DeepseekV4SparseAttention")
+        with patch(
+            "tensor_cast.layers.mla.MultiheadLatentAttentionTensorCast.__init__",
+            _stub_mla_tensor_cast_init,
+        ):
+            wrapper = DeepseekV4SparseAttention(mla_config, inner, self._mock_tp_group())
+
+        num_tokens = 8070
+        block_size = 32
+        kv = torch.empty(1, num_tokens, 4)
+        cache = torch.empty((num_tokens + block_size - 1) // block_size, block_size, 4)
+        slots = torch.arange(num_tokens)
+        captured = []
+
+        def _scatter(update, paged_cache, indices, *_args):
+            captured.append((update.shape, paged_cache.shape, indices.shape, indices.dtype))
+            return paged_cache
+
+        with patch("torch.ops.tensor_cast.scatter_nd_update_mla", side_effect=_scatter):
+            kv_for_attn, cache_handle = wrapper._scatter_full_kv_prefill(kv, cache, slots, num_tokens, None)
+
+        assert kv_for_attn is kv
+        assert cache_handle.shape == cache.shape
+        assert captured == [
+            (
+                torch.Size([8070, 1, 4]),
+                torch.Size([253, 32, 1, 4]),
+                torch.Size([8070, 2]),
+                torch.int32,
+            )
+        ]
+
+    def test_v4_prefill_scatter_validates_cache_metadata(self):
+        inner = self._create_tiny_forward_inner_module()
+        mla_config = MlaConfig(module_name="DeepseekV4SparseAttention")
+        with patch(
+            "tensor_cast.layers.mla.MultiheadLatentAttentionTensorCast.__init__",
+            _stub_mla_tensor_cast_init,
+        ):
+            wrapper = DeepseekV4SparseAttention(mla_config, inner, self._mock_tp_group())
+
+        kv = torch.empty(1, 2, 4)
+        slots = torch.arange(2)
+
+        kv_for_attn, cache_handle = wrapper._scatter_full_kv_prefill(kv, None, slots, 2, None)
+        assert kv_for_attn is kv
+        assert cache_handle is kv
+
+        with pytest.raises(ValueError, match="requires slot_mapping"):
+            wrapper._scatter_full_kv_prefill(kv, torch.empty(1, 2, 4), None, 2, None)
+        with pytest.raises(ValueError, match="Expected paged KV cache"):
+            wrapper._scatter_full_kv_prefill(kv, torch.empty(1, 2, 1, 4), slots, 2, None)
+        with pytest.raises(ValueError, match="Prefill produced 2 KV rows"):
+            wrapper._scatter_full_kv_prefill(kv, torch.empty(1, 2, 4), torch.arange(1), 2, None)
 
     def test_v4_attention_quant_config_describes_kv_storage(self):
         inner = self._create_tiny_forward_inner_module()
@@ -892,7 +965,8 @@ class TestDeepseekV4SparseAttention(unittest.TestCase):
             assert rope_head_dim == 2
             assert kv.dtype == torch.uint8
             assert kv.shape[-1] == 6
-            assert kv_dependency is kv_cache
+            assert kv_dependency.shape == kv_cache.shape
+            assert kv_dependency.untyped_storage().data_ptr() == kv_cache.untyped_storage().data_ptr()
             assert kv_dependency.dtype == torch.uint8
             return q
 
@@ -1230,7 +1304,7 @@ class TestDeepseekV4DecoderLayer(unittest.TestCase):
             first_k_dense_replace=0,
         )
 
-        with torch.device("meta"):
+        with init_on_device_without_buffers("meta"), no_init_weights():
             layer = DeepseekV4DecoderLayer(config, layer_idx=0)
         assert layer.hidden_size == 4096
         assert layer.layer_idx == 0
@@ -1254,12 +1328,11 @@ class TestDeepseekV4DecoderLayer(unittest.TestCase):
             first_k_dense_replace=3,
         )
 
-        with torch.device("meta"):
+        with init_on_device_without_buffers("meta"), no_init_weights():
             layer0 = DeepseekV4DecoderLayer(config, layer_idx=0)
-        assert hasattr(layer0, "mlp")
-
-        with torch.device("meta"):
             layer3 = DeepseekV4DecoderLayer(config, layer_idx=3)
+
+        assert hasattr(layer0, "mlp")
         assert hasattr(layer3, "mlp")
 
     def test_decoder_layer_ratio4_builds_indexer_and_compressor(self):
@@ -1760,11 +1833,16 @@ def test_v4_sparse_attention_reads_physical_rows(row_bytes):
 def test_v4_scatter_and_compressor_write_mixed_row_bytes():
     invoke = MagicMock()
     cache = torch.empty(1, 16, 576, dtype=torch.uint8)
-    invoke.args = [torch.empty(1, 2, 576, dtype=torch.uint8), cache, None, 2, None]
+    indices = torch.empty(2, 2, dtype=torch.int32)
+    invoke.args = [torch.empty(1, 2, 576, dtype=torch.uint8), cache, indices, 2, None]
+    expected_read_bytes = 2 * 576 + indices.numel() * indices.element_size()
     invoke.get_memory_access_properties.return_value = MagicMock(
-        memory_read_bytes=0, memory_write_bytes=0, memory_readwrite_bytes=0
+        memory_read_bytes=expected_read_bytes,
+        memory_write_bytes=0,
+        memory_readwrite_bytes=0,
     )
     props = _v4_perf_props(torch.ops.tensor_cast.scatter_nd_update_mla.default)(invoke)
+    assert props.memory_read_bytes == expected_read_bytes
     assert props.memory_write_bytes == 2 * 576
 
     writes = []
@@ -1784,6 +1862,142 @@ def test_v4_scatter_and_compressor_write_mixed_row_bytes():
         props = _v4_perf_props(torch.ops.tensor_cast.compressor.default)(invoke)
         writes.append(props.memory_write_bytes)
     assert writes[1] - writes[0] == 64
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_v4_compressor_projection_uses_runtime_low_precision_dtype(dtype):
+    invoke = MagicMock()
+    hidden_states = torch.empty(1, 8, 64, dtype=dtype)
+    invoke.args = [
+        hidden_states,
+        torch.empty(1, 8, 16, dtype=torch.bfloat16),
+        4,
+        16,
+        4,
+        False,
+        torch.tensor([8]),
+    ]
+    invoke.get_memory_access_properties.return_value = OpInvokeInfo.PerformanceProperties()
+
+    props = _v4_perf_props(torch.ops.tensor_cast.compressor.default)(invoke)
+
+    expected_mma_ops = 2 * (1 * 8 * 64 * (2 * 16) * 2)
+    assert props.compute_ops[dtype].mma_ops == expected_mma_ops
+    assert props.compute_ops[torch.float32].mma_ops == 0
+
+
+def test_v4_indexer_compressor_adds_per_token_quant_and_dual_cache_writes():
+    def compressor_props(rotate):
+        invoke = MagicMock()
+        invoke.args = [
+            torch.empty(1, 8, 64, dtype=torch.bfloat16),
+            torch.empty(1, 8, 16, dtype=torch.int8 if rotate else torch.bfloat16),
+            4,
+            16,
+            4,
+            rotate,
+            torch.tensor([8]),
+        ]
+        invoke.get_memory_access_properties.return_value = OpInvokeInfo.PerformanceProperties()
+        return _v4_perf_props(torch.ops.tensor_cast.compressor.default)(invoke)
+
+    main = compressor_props(rotate=False)
+    indexer = compressor_props(rotate=True)
+
+    assert indexer.compute_ops[torch.float32].gp_ops > main.compute_ops[torch.float32].gp_ops
+    assert indexer.memory_read_bytes > main.memory_read_bytes
+
+
+def test_v4_bnd_int8_indexer_writes_value_and_scale():
+    _assert_v4_indexer_cache_accounting(torch.int8, 8, 10)
+
+
+@pytest.mark.parametrize(
+    "device_name",
+    [
+        "ATLAS_800_A3_752T_128G_DIE",
+        "ATLAS_800_A3_560T_128G_DIE",
+        "ATLAS_800_A3_560T_128G_DIE_ROCE",
+        TEST_DEVICE.name,
+    ],
+)
+@pytest.mark.parametrize("rotate", [False, True])
+def test_v4_bnd_compressor_uses_generic_roofline(device_name, rotate):
+    device = DeviceProfile.all_device_profiles[device_name]
+    op = torch.ops.tensor_cast.compressor.default
+    hidden_states = torch.empty(1, 8, 64, dtype=torch.bfloat16)
+    cache = torch.empty(1, 8, 16, dtype=torch.int8 if rotate else torch.bfloat16)
+    invoke = MagicMock()
+    invoke.func = op
+    invoke.args = [hidden_states, cache, 4, 16, 4, rotate, torch.tensor([8])]
+    invoke.out = (torch.empty(1, 2, 16, dtype=torch.bfloat16), cache)
+    invoke.get_memory_access_properties.return_value = OpInvokeInfo.PerformanceProperties()
+    invoke.get_perf_properties.return_value = _v4_perf_props(op)(invoke)
+
+    result = get_op_estimator(op, device.name)(invoke, device)
+    expected = get_op_estimator(None, None)(invoke, device)
+    assert result.execution_time_s == pytest.approx(expected.execution_time_s)
+    assert result.statistics == expected.statistics
+
+
+@pytest.mark.parametrize(
+    ("cache_dtype", "storage_width", "bytes_per_cache_row"), [(torch.bfloat16, 8, 16), (torch.uint8, 6, 6)]
+)
+def test_v4_rotated_non_int8_cache_uses_physical_storage(cache_dtype, storage_width, bytes_per_cache_row):
+    _assert_v4_indexer_cache_accounting(cache_dtype, storage_width, bytes_per_cache_row)
+
+
+def _assert_v4_indexer_cache_accounting(cache_dtype, storage_width, bytes_per_cache_row):
+    invoke = MagicMock()
+    hidden_states = torch.empty(1, 8, 64, dtype=torch.bfloat16)
+    cache = torch.empty(1, 8, storage_width, dtype=cache_dtype)
+    invoke.func = torch.ops.tensor_cast.compressor.default
+    invoke.args = [hidden_states, cache, 4, 8, 4, True, torch.tensor([8])]
+    rows = 2
+    invoke.out = (torch.empty(1, rows, storage_width, dtype=cache_dtype), cache)
+    invoke.get_memory_access_properties.return_value = OpInvokeInfo.PerformanceProperties()
+    properties = _v4_perf_props(torch.ops.tensor_cast.compressor.default)(invoke)
+
+    cache_write_bytes = rows * bytes_per_cache_row
+    # Two FP32 state streams keep one 4-token overlap block at width 2 * 8.
+    state_write_bytes = 2 * 4 * (2 * 8) * torch.float32.itemsize
+    assert properties.memory_write_bytes == state_write_bytes + cache_write_bytes
+
+
+@pytest.mark.parametrize("slot_dtype", [torch.int32, torch.int64])
+def test_v4_paged_scatter_bills_only_projected_indices(slot_dtype):
+    tokens, block = 129, 128
+    update = torch.empty(1, tokens, 512, device="meta", dtype=torch.bfloat16)
+    cache = torch.empty(2, block, 512, device="meta", dtype=torch.bfloat16)
+    slots = torch.empty(tokens, device="meta", dtype=slot_dtype)
+    op = torch.ops.tensor_cast.scatter_nd_update_mla.default
+    args = [update, cache, slots, block, None, "PA_BSND"]
+    props = OpInvokeInfo(op, args, {}, op(*args)).get_perf_properties()
+
+    update_bytes = update.numel() * update.element_size()
+    assert props.memory_read_bytes == update_bytes + tokens * 2 * torch.int32.itemsize
+    assert props.memory_write_bytes == update_bytes
+
+
+@pytest.mark.parametrize("device", [DeviceProfile.all_device_profiles["ATLAS_800_A3_752T_128G_DIE"], TEST_DEVICE])
+def test_v4_scatter_uses_generic_roofline_with_full_write_traffic(device):
+    tokens, block = 8070, 32
+    update = torch.empty(1, tokens, 512, device="meta", dtype=torch.bfloat16)
+    cache = torch.empty(362, block, 512, device="meta", dtype=torch.bfloat16)
+    slots = torch.empty(tokens, device="meta", dtype=torch.int64)
+    op = torch.ops.tensor_cast.scatter_nd_update_mla.default
+    args = [update, cache, slots, block, None, "PA_BSND"]
+    info = OpInvokeInfo(op, args, {}, op(*args))
+
+    estimator = get_op_estimator(op, device.name)
+    assert estimator is get_op_estimator(None, None)
+    result = estimator(info, device)
+    update_bytes = update.numel() * update.element_size()
+    index_bytes = tokens * 2 * torch.int32.itemsize
+    expected_memory_s = (2 * update_bytes + index_bytes) / (device.memory_bandwidth_bytes_ps * device.memory_efficiency)
+    assert result.statistics[StatsKey.GP_OPS] == 0.0
+    assert result.statistics[StatsKey.MEMORY_ACCESS] == pytest.approx(expected_memory_s)
+    assert result.execution_time_s == pytest.approx(expected_memory_s + device.static_cost.gp_op_cost_s)
 
 
 @pytest.mark.parametrize("query_len", [1, 8])
@@ -1989,16 +2203,18 @@ def test_v4_prefill_cache_write_follows_backend(tokens, paged):
     slots = torch.empty(tokens, device="meta", dtype=torch.int64)
     writes = []
 
-    def scatter(update, target, *_args):
-        writes.append(update.shape[1])
+    def scatter(update, target, indices, *_args):
+        writes.append((update.shape, target.shape, indices.shape, _args[2:]))
         return target
 
     with patch("torch.ops.tensor_cast.scatter_nd_update_mla", side_effect=scatter):
-        visible, _ = DeepseekV4SparseAttention._scatter_window_kv_prefill(wrapper, kv, cache, slots, tokens, None)
+        visible, handle = DeepseekV4SparseAttention._scatter_full_kv_prefill(wrapper, kv, cache, slots, tokens, None)
     assert visible is kv
-    assert sum(writes) == (tokens if paged else min(tokens, 128))
+    assert handle.shape == cache.shape
     if paged:
-        assert len(writes) == 1
+        assert writes == [(kv.shape, cache.shape, slots.shape, ("PA_BSND",))]
+    else:
+        assert writes == [((tokens, 1, 512), (200, 128, 1, 512), (tokens, 2), ())]
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.int8])
@@ -2204,6 +2420,12 @@ def test_v4_indexer_compressor_paged_core_accepts_int8_cache_but_keeps_reference
     workload = _v4_semantic_workload("Compressor", named, {"contract": "v4_requests_v2"})
     assert workload["tokens"] == 4096 and workload["head_dim"] == 128
     assert info.out[0].dtype == torch.bfloat16
+    a3 = DeviceProfile.all_device_profiles["ATLAS_800_A3_752T_128G_DIE"]
+    estimate = get_op_estimator(op, a3.name)
+    generic = get_op_estimator(None, None)
+    result = estimate(info, a3)
+    assert result.execution_time_s == pytest.approx(generic(info, a3).execution_time_s)
+    assert "cache_scatter_count" not in result.statistics
     named["cache_layout"] = "BND"
     with pytest.raises(ValueError, match="v4_paged_runtime_required"):
         _v4_semantic_workload("Compressor", named, {"contract": "v4_requests_v2"})

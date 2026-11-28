@@ -31,7 +31,7 @@ from cli.registry.modules import get_spec
 from web_ui.backend.services.json_adapter import FormConfig, export_form_json
 
 
-VERSION = "2.9.22"
+VERSION = "2.9.23"
 
 TITLE = I18nText("吞吐优化", "Throughput Optimizer")
 RUNNER = "ParallelRunner"
@@ -85,6 +85,13 @@ OPTION_SOURCE_REGISTRY = {
 
 # Cross-field validators (UI metadata)
 VALIDATOR_UI = {
+    "linearQuantMma": {
+        "fields": ["device", "quantize-linear-action", "quantize-non-expert-linear-action"],
+        "message": I18nText(
+            "FP8、MXFP4 和 MXFP8 线性层量化需要设备具备对应的 MMA 峰值",
+            "FP8, MXFP4 and MXFP8 linear quantization require corresponding device MMA peak rates",
+        ),
+    },
     "targetQpsNumDevicesSemantics": {
         "fields": ["target-qps", "num-devices"],
         "message": I18nText(
@@ -164,6 +171,13 @@ VALIDATOR_UI = {
         "message": I18nText(
             "--speculative-method=mtp 不能使用 --num-draft-layers（这是 draft 专用选项）",
             "--speculative-method=mtp cannot use --num-draft-layers (draft-specific option)",
+        ),
+    },
+    "dsparkAdaptiveVerification": {
+        "fields": ["dspark-adaptive-verification", "dspark-acceptance-rates", "num-speculative-tokens"],
+        "message": I18nText(
+            "检查自适应验证的 DSpark 条件接受概率列表与运行范围。",
+            "Check the adaptive DSpark conditional acceptance rates and supported configuration.",
         ),
     },
     "speculativeTokensPositive": {
@@ -308,6 +322,7 @@ UI: dict[str, UIFieldProps] = {
                 {'value': 'FP8', 'label': 'FP8'},
                 {'value': 'HIF8', 'label': 'HIF8'},
                 {'value': 'MXFP4', 'label': 'MXFP4'},
+                {'value': 'MXFP8', 'label': 'MXFP8'},
             ],
         },
         multi_values=True,
@@ -675,6 +690,32 @@ UI: dict[str, UIFieldProps] = {
     "draft-model-config-path": UIFieldProps(
         hidden=True,
     ),
+    "dspark-adaptive-verification": UIFieldProps(
+        label=I18nText("DSpark 自适应验证", "DSpark Adaptive Verification"),
+        tooltip=I18nText(
+            "按位置接受概率和整步成本选择验证前缀。限纯文本、PP=1、无 KV offload。",
+            "Choose verification prefixes from position probabilities and whole-step cost. Text only, PP=1, no KV offload.",
+        ),
+        group={"zh": "MTP", "en": "MTP"},
+        conditions={"enabled": {"field": "speculative-method", "op": "eq", "value": "dspark"}},
+    ),
+    "dspark-acceptance-rates": UIFieldProps(
+        label=I18nText("位置条件接受概率列表", "Conditional Acceptance Rates"),
+        tooltip=I18nText(
+            "逗号或空格分隔的 N 个 [0, 1] 条件接受概率，如 0.9, 0.8, 0.1, 0.1。",
+            "Comma- or space-separated list of N conditional acceptance probabilities in [0, 1], e.g. 0.9, 0.8, 0.1, 0.1.",
+        ),
+        group={"zh": "MTP", "en": "MTP"},
+        conditions={
+            "enabled": {"field": "dspark-adaptive-verification", "op": "eq", "value": True},
+            "required": {"field": "dspark-adaptive-verification", "op": "eq", "value": True},
+        },
+    ),
+    "dspark-adaptive-max-evaluations": UIFieldProps(
+        label=I18nText("验证计划求值上限", "Verification Evaluation Limit"),
+        group={"zh": "MTP", "en": "MTP"},
+        conditions={"enabled": {"field": "dspark-adaptive-verification", "op": "eq", "value": True}},
+    ),
     "dspark-markov-rank": UIFieldProps(
         label=I18nText("DSpark Markov 秩", "DSpark Markov Rank"),
         tooltip=I18nText(
@@ -711,6 +752,7 @@ UI: dict[str, UIFieldProps] = {
         default=None,
         group={"zh": "MTP", "en": "MTP"},
         control="number",
+        conditions={"enabled": {"field": "dspark-adaptive-verification", "op": "ne", "value": True}},
     ),
     # KV Cache Offload Options (Wiki RFC ``rfc_kv_cache_offloading_en.md``)
     "enable-decode-kv-offload": UIFieldProps(

@@ -63,6 +63,19 @@ B 对应全局并发请求数 `--num-queries`，不是单卡批量。也可以�
 按官方寻优代表请求形状，Prefill 的模板 S 为输入长度，Decode 的 S 为输入长度加输出长度的一半（向下取整）再加 1。
 此处覆盖普通请求路径；prefix cache、chunked prefill 及表外配置不在这份范围内。
 
+模板按模型身份自动匹配，同一模型有两种等价写法：模板记录时的仓库 id（如 `zai-org/GLM-5.3`），
+以及本地模型目录（`/home/autotest/msmodeling/models/GLM-5.3`，取目录名与仓库 id 的最后一段比较）。
+因此直接把本地下载目录传给 `--model-id` 也能命中随附模板，不需要改写成仓库 id。
+本地目录要写成显式的路径：绝对路径、`~`/`~user`、`./`、`../` 或 Windows 盘符开头；
+`org/name` 这类字符串一律按仓库 id 处理，即使当前目录下恰好存在同名文件夹。
+尾部分隔符不影响匹配（`/data/models/GLM-5.3/` 与 `/data/models/GLM-5.3` 视为同一目录）；
+Windows 只识别盘符形式，不识别 UNC（`\\server\share\...`）。
+该等价规则是**单向的**：只用于"模板记录仓库 id（或旧的模型简称）、请求传已存在的本地目录"。
+反过来不成立——从本地目录采集的产物只记录了那个目录，无法证明仓库归属，因此只服务同一路径，
+不会命中其它同尾名目录或仓库 id。写错的路径仍按仓库 id 严格比对；两个仓库 id 之间必须完全一致，
+不同来源（例如 `someone-else/GLM-5.3`）不会互相命中；折成空 slug 的尾名也不会互相命中。
+层数、并行布局、编译与量化口径仍按各自的校验判定。
+
 ### 2.2 手动启动同一工作流
 
 ```bash
@@ -247,7 +260,7 @@ python -m cli.inference.template_graph generate --model-id deepseek-ai/DeepSeek-
 | `--num-mtp-tokens` | MTP token 数，默认 0；Decode query length 为 MTP+1。 |
 | `--compile` | 使用 `torch.compile()`；本模板流程须显式开启，生成配置须与模板一致。 |
 | `--compilation-config` | 编译选项：`enable_multistream`、`enable_sequence_parallel`、`enable_matmul_allreduce`、`enable_dispatch_ffn_combine`、`enable_mlapo`、`multistream_overlap_shared_expert`。本流程当前使用 `enable_dispatch_ffn_combine` 表示 DFC；其他选项只有在采集、构建和验证都明确覆盖时才应加入模板请求。 |
-| `--quantize-linear-action` | 线性量化动作。公开选项：`DISABLED`、`W8A16_STATIC`、`W8A8_STATIC`、`W4A8_STATIC`、`W8A16_DYNAMIC`、`W8A8_DYNAMIC`、`W4A8_DYNAMIC`、`FP8`、`MXFP4`、`HIF8`；默认 `W8A8_DYNAMIC`。 |
+| `--quantize-linear-action` | 线性量化动作。公开选项：`DISABLED`、`W8A16_STATIC`、`W8A8_STATIC`、`W4A8_STATIC`、`W8A16_DYNAMIC`、`W8A8_DYNAMIC`、`W4A8_DYNAMIC`、`FP8`、`MXFP4`、`MXFP8`、`HIF8`；默认 `W8A8_DYNAMIC`。 |
 | `--quantize-attention-action` | KV cache 注意力量化动作。公开选项：`DISABLED`、`INT8`、`FP8`、`HIF8`；默认 `DISABLED`。HIF8 当前仅为仿真选项。 |
 | `--tp-size`、`--ep-size`、`--moe-dp-size`、`--dcp-size` | TP、EP、专家 DP 和 Decode Context Parallel；默认均为 1，组合须符合项目并行约束。DCP 复用 TP 设备且必须整除 TP。 |
 | `--num-hidden-layers-override` | 调试用层数覆盖，默认使用模型原生层数；正式模板采集和验证不应覆盖原生层数。 |

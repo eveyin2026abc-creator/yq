@@ -6,7 +6,7 @@
 >
 > **This service is intended for single-user, single-host use only.** Do not run it on a multi-user shared host. If the service process runs with high privileges (root/administrator), it poses a local privilege escalation risk.
 
-This document is intended for everyday Modeling users and developers who are about to integrate the project. It helps you quickly understand what the tool can do, how to launch simulations from the Web UI or the CLI, how to interpret results, and how to configure parameters for different business scenarios.
+This document is intended for everyday msModeling users and developers who are about to integrate the project. It helps you quickly understand what the tool can do, how to launch simulations from the Web UI or the CLI, how to interpret results, and how to configure parameters for different business scenarios.
 
 If you only want to start the Web UI, run the launcher in the repository root (with the venv activated):
 
@@ -32,7 +32,7 @@ After startup, open `http://127.0.0.1:5173` in your browser. The frontend automa
 
 ## 1 Tool Positioning
 
-Modeling is a simulation tool for model inference performance analysis. Its core capabilities include:
+msModeling is a simulation tool for model inference performance analysis. Its core capabilities include:
 
 - Predict operator latency, memory usage, communication overhead, and overall inference time based on device profiles without real hardware or a full environment for running a real LLM.
 - Support LLM text inference, VL multimodal inference, Diffusion Transformer inference for video generation, and serving throughput optimization.
@@ -180,7 +180,7 @@ VL adds image input parameters on top of the LLM simulation.
 | ep-size                              | Number of Expert Parallel workers, commonly used for MoE models |
 | num-mtp-tokens                       | Number of MTP tokens, available for models that support MTP, such as DeepSeek |
 | prefix-cache-hit-rate                | Prefix Cache hit rate, in the range [0,1), used to estimate the reuse benefit of prefill tokens |
-| quantize-linear-action               | Quantization method for Linear layers, for example, `W8A8_DYNAMIC`, `FP8`, `MXFP4`, or `HIF8` |
+| quantize-linear-action               | Quantization method for Linear layers, for example, `W8A8_DYNAMIC`, `FP8`, `MXFP4`, `MXFP8`, or `HIF8` |
 | quantize-non-expert-linear-action    | Quantization override for non-expert Linear layers, mainly used for DeepSeek V4. It applies to attention projections, dense MLP, and shared experts, while routed MoE experts still use `quantize-linear-action` |
 | quantize-attention-action            | Quantization method for KV Cache/Attention, for example, `disabled`, `int8`, `fp8`, or `hif8` |
 | image-height/image-width             | VL image size |

@@ -21,10 +21,10 @@
 
 | 模型类型 | 模型系列 | 支持模型 |
 | --- | --- | --- |
-| 文本模型 | DeepSeek 系列 | DeepSeek-V4.1-Flash、DeepSeek V4、DeepSeek V3.2、DeepSeek V3 |
+| 文本模型 | DeepSeek 系列 | DeepSeek-V4.1-Flash、DeepSeek-V4、DeepSeek-V3.2、DeepSeek-V3 |
 | 文本模型 | Kimi 系列 | Kimi-K3、Kimi-K2.6、Kimi K2.5、Kimi-K2（通过 DeepSeek V3 兼容路径支持） |
 | 文本模型 | Qwen 系列 | Qwen3.8-Flash-Next（需 transformers ≥ 5.16）、Qwen3.8、Qwen3.6、Qwen3.6 MoE、Qwen3.5、Qwen3.5 MoE、Qwen3-Next、Qwen3 Dense、Qwen3 MoE |
-| 文本模型 | GLM 系列 | GLM-5.3-Flash、GLM5.2、GLM5.1、GLM5、GLM-4 MoE |
+| 文本模型 | GLM 系列 | GLM-5.3-Flash、GLM-5.2、GLM-5.1、GLM-5、GLM-4 MoE |
 | 文本模型 | ERNIE 系列 | ERNIE 4.5 MoE |
 | 文本模型 | Bailing / MiMo / MiniMax | Bailing MoE、MiMo V2 Flash、MiniMax M2.7、MiniMax M2.5、MiniMax M2、MiniMax M3 |
 | 文本模型 | Step 系列 | Step 5 Preview |
@@ -46,7 +46,7 @@
 | 编译与图优化 | 对前向计算图进行编译改写，将 RMSNorm、Grouped Matmul 等典型子图融合为统一性能算子，更贴近实际部署下的执行形态。 |
 | 多流通算掩盖 | 在编译路径中通过多流调度将计算与通信拆分到不同执行流，建模流间同步开销与通算掩盖带来的端到端收益。 |
 | 共享专家多流重叠 | 把每层共享专家分支绑定到独立 stream，按阶段与路由分支错峰重叠（入口量化对 router GEMM、gate/up 对 dispatch、激活对逐专家矩阵乘、down 对 combine），并把任一阶段掩盖不掉的实测残差以显式等待呈现在路由侧泳道。用 `--compilation-config multistream_overlap_shared_expert` 启用；与 `enable_multistream` 相互独立，检测到 `dispatch_ffn_combine` 融合时默认让位。 |
-| 量化仿真 | 分别建模 Linear、非 Expert Linear、LMHead、Attention 等路径的量化计算与访存成本，支持 W8A8、W4A8、FP8、MXFP4、HIF8 等多种策略组合。HIF8 支持 A5 上的 Dense Linear、Attention 线性投影和 MoE 专家 GMM，以及编译与 TP/EP 路径；Attention/KV 量化独立配置。MiMo V2 Flash 不支持 HIF8 KV Cache，CLI 与 Web UI 在配置解析阶段拒绝该组合；其原有 Attention 路径和独立的 Linear HIF8 不受影响。 |
+| 量化仿真 | 分别建模 Linear、非 Expert Linear、LMHead、Attention 等路径的量化计算与访存成本，支持 W8A8、W4A8、FP8、MXFP4、MXFP8、HIF8 等多种策略组合。FP8 和 MXFP8 的 Linear 量化需要设备配置有效且为正的 FP8 MMA 峰值，MXFP4 需要对应的 FP4 MMA 峰值；内置 A5 已配置。HIF8 支持 A5 上的 Dense Linear、Attention 线性投影和 MoE 专家 GMM，以及编译与 TP/EP 路径；Attention/KV 量化独立配置。MiMo V2 Flash 不支持 HIF8 KV Cache，CLI 与 Web UI 在配置解析阶段拒绝该组合；其原有 Attention 路径和独立的 Linear HIF8 不受影响。 |
 | 并行与 MoE 扩展 | 建模全局 TP / DP / EP 及细粒度并行（Embedding TP、Vision TP 等）切分后的通信与计算开销，覆盖 redundant experts、external/shared expert 等 MoE 部署形态。 |
 | 流水线并行（PP）仿真 | 支持 stage-local 模型构造、逻辑 send/recv 通信、stage 显存估算与显式层划分。 |
 | 解码上下文并行（DCP）仿真 | 沿序列维度切分 Decode 阶段 KV cache，建模 DCP 的显存、attention 计算与集合通信变化；不表示支持 Prefill Context Parallel。 |
@@ -69,9 +69,9 @@
 | PD 混部 | 在同一实例中联合评估 Prefill 与 Decode，快速获得整体服务吞吐与并行配置建议。 |
 | PD 分离 | 分别搜索 Prefill 与 Decode 实例的最优配置，适用于 PD 分离部署场景评估。 |
 | PD 配比寻优 | 在固定硬件规模下搜索最优 Prefill / Decode 实例配比，平衡两类实例的资源投入与服务能力。 |
-| 并行策略搜索 | 在 TP、EP、MOE-DP、PP、DCP 等维度上进行组合搜索。 |
+| 并行策略搜索 | 在 TP、EP、MoE-DP、PP、DCP 等维度上进行组合搜索。 |
 | 流水线并行（PP）搜索 | 通过 `--pp-sizes` 启用 PP 搜索，按 stage-local 算术推导 DP/MoE-TP，并用前向阻塞式调度器计算 PP>1 候选的 makespan、bubble ratio、bottleneck stage 与 schedule-aware 吞吐；支持 `--pp-layer-partitions` 显式层划分，可与 DCP 联合搜索；PP=1 走原有路径完全向后兼容。 |
-| 解码上下文并行（DCP）搜索 | 通过 `--dcp-sizes` 搜索 Decode Context Parallel 候选，可与 TP、EP、MOE-DP 和 PP 联合搜索。 |
+| 解码上下文并行（DCP）搜索 | 通过 `--dcp-sizes` 搜索 Decode Context Parallel 候选，可与 TP、EP、MoE-DP 和 PP 联合搜索。 |
 | 投机解码配置搜索 | 搜索 MTP、DFlash、DSpark 的 speculative token 数量、接受长度等配置，支持与 PP 联合搜索并评估对服务吞吐与 TPOT 的影响。 |
 | Batch 与并发搜索 | 自动搜索满足 SLO 的 batch 大小与请求并发组合，并考虑单步最大 batched tokens 等服务约束。 |
 | Chunked Prefill 仿真 | 当有效输入长度超过单步 prefill token 预算时，自动将长 prompt 拆分为多个 prefill chunk 分步建模，更准确评估 TTFT、P 阶段吞吐、混部调度行为与显存占用；可与 Prefix Cache 组合分析。 |

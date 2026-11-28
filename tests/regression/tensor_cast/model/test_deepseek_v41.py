@@ -48,7 +48,7 @@ from tensor_cast.layers.deepseek_v41_dspark import (
 from tensor_cast.layers.mla import MultiheadLatentAttentionBase
 from tensor_cast.layers.moe_layer import MoELayer
 from tensor_cast.layers.quant_linear import QuantLinearBase, TensorCastQuantLinear
-from tensor_cast.layers.sampler import SamplingMetadata
+from tensor_cast.layers.sampler import SamplingMetadata, SpecDecodeMetadata
 from tensor_cast.layers.utils import ModelWrapperBase
 from tensor_cast.model_config import DsparkConfig, MlaConfig, MoEConfig, ModelConfig, ParallelConfig, QuantConfig
 from tensor_cast.performance_model.op_invoke_info import OpInvokeInfo
@@ -720,6 +720,49 @@ def test_v41_attention_wrapper_executes_window_and_guards_missing_owner():
         wrapper.csa2_role = resolve_csa2_layer_role(config, 3)
         with TestCase().assertRaisesRegex(RuntimeError, "owner L2 has not published"):
             wrapper(hidden, rope, None, csa2_state=DeepseekV41SharedAttentionState())
+
+
+@pytest.mark.parametrize(
+    ("seq_len", "expected_updates", "expected_write_lengths"),
+    [
+        (3, [[0, 1, 2]], [3]),
+        (8, [[4, 5, 6, 7]], [4]),
+        (6, [[2, 3], [4, 5]], [2, 2]),
+    ],
+)
+def test_v41_prefill_scatter_preserves_circular_window_order(
+    seq_len,
+    expected_updates,
+    expected_write_lengths,
+):
+    attention = SimpleNamespace(window_size=4)
+    kv_window_entry = torch.arange(seq_len).reshape(1, seq_len, 1)
+    kv_cache = torch.zeros(1)
+    slot_mapping = torch.tensor([7])
+    meta_seq_lens = torch.tensor([seq_len])
+    calls = []
+
+    def _scatter(update, cache, mapping, write_len, seq_lens):
+        calls.append((update.clone(), cache.clone(), mapping, write_len, seq_lens))
+        return cache + 1
+
+    with patch("torch.ops.tensor_cast.scatter_nd_update_mla", side_effect=_scatter):
+        kv_for_attn, kv_attn_handle = DeepseekV4SparseAttention._scatter_window_kv_prefill(
+            attention,
+            kv_window_entry,
+            kv_cache,
+            slot_mapping,
+            seq_len,
+            meta_seq_lens,
+        )
+
+    assert kv_for_attn is kv_window_entry
+    assert [call[0].flatten().tolist() for call in calls] == expected_updates
+    assert [call[3] for call in calls] == expected_write_lengths
+    assert all(call[2] is slot_mapping and call[4] is meta_seq_lens for call in calls)
+    for index, call in enumerate(calls):
+        torch.testing.assert_close(call[1], kv_cache + index)
+    torch.testing.assert_close(kv_attn_handle, kv_cache + len(calls))
 
 
 def test_v41_source_publishes_both_quantized_cache_planes_and_tail():
@@ -1429,6 +1472,18 @@ def test_native_dspark_build_shares_weights_and_executes_prefill_decode():
         assert proposals.shape == confidence.shape == (2, 5)
         assert verified.shape[0] == 2
         assert proposals.dtype == torch.long
+        compiled_wrapper = torch.compile(wrapper, backend="eager", fullgraph=True)
+        spec = SpecDecodeMetadata(torch.arange(4), 2, 5, (3, 1), adaptive_verification=True)
+        packed_ids = torch.empty(1, 4, dtype=torch.long)
+        proposals, verified, confidence = compiled_wrapper(
+            packed_ids,
+            torch.empty_like(packed_ids),
+            sampling_metadata=SamplingMetadata(selected_token_indices=None, spec_decode_metadata=spec),
+            attention_meta=SimpleNamespace(start_pos=32),
+            csa2_state=state,
+        )
+        assert proposals.shape == confidence.shape == (2, 5)
+        assert verified.shape == (2, 6)
         assert target.calls[-1]["output_aux_hidden_state_layer_ids"] == [37, 38, 39]
         with TestCase().assertRaisesRegex(ValueError, "sampling_metadata"):
             wrapper(ids, positions)

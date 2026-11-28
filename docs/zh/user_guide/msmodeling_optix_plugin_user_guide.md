@@ -1,5 +1,7 @@
 # OptiX插件 开发指导
 
+本文档介绍OptiX插件的开发方法，涵盖自定义搜索参数配置、自定义服务框架与自定义性能测试工具的继承实现、注册与入口点声明步骤，适用于需要扩展OptiX寻优能力的开发者。
+
 ## 简介
 
 寻优工具支持自定义插件，用户可通过开发自定义插件实现：自定义搜索参数配置、自定义服务框架，以及自定义性能测试工具。
@@ -68,29 +70,27 @@
 
 ### 自定义服务框架
 
-1. 继承optix.optimizer.simulator.SimulatorInterface，实现base_url和data_field property，实现update_command方法等。例如：
+1. 继承optix.optimizer.interfaces.simulator.SimulatorInterface，实现base_url property和update_command方法等。例如：
 
     ```python
-    class optix.optimizer.simulator.SimulatorInterface()
-        Bases: ABC
-        #操作服务框架。用于操作服务相关功能。
-        abstract property data_field: Tuple[OptimizerConfigField] | None
-            #获取data field 属性 
-            Returns: Optional[Tuple[OptimizerConfigField]]
-        abstract property setter data_field: Tuple[OptimizerConfigField] | None
-            #设置data field 属性 
-            Returns: None
-        abstract update_command() → None
-            #服务启动前根据data_field更新服务启动命令。更新self.command属性。
-            Returns: None
-        update_config(params: Tuple[OptimizerConfigField] | None = None) → bool
-            #根据参数更新服务的配置文件，或者其他配置，服务启动前根据传递的参数值 修改配置文件。使得新的配置生效。
-            Args:
-                #params: 调优参数列表，是一个元组，根据其中每一个元素的value和config position进行定义
-            Returns: bool，返回更新成功或者失败。
-        abstract stop()
-            #运行时，其他的准备工作。 
-            Returns: None
+    from optix.optimizer.interfaces.simulator import SimulatorInterface
+
+
+    class VllmSimulator(SimulatorInterface):
+        """vLLM 服务框架适配实现。
+
+        ``data_field``、``update_config``、``stop`` 已由基类提供且可直接工作，
+        仅需实现下方必需的抽象成员。
+        """
+
+        @property
+        def base_url(self) -> str:
+            # 返回 vLLM 服务的健康检查 URL。
+            ...
+
+        def update_command(self) -> None:
+            # 服务启动前根据 data_field 更新启动命令，并写入 self.command。
+            ...
     ```
 
 2. 并在 `__init__.py` 文件中注册服务框架，例如：
@@ -104,39 +104,28 @@
 
 ### 自定义性能测试工具
 
-1. 继承optix.optimizer.benchmark.BenchmarkInterface，实现data_field property，get_performance_index方法等。
+1. 继承optix.optimizer.interfaces.benchmark.BenchmarkInterface，实现update_command方法和get_performance_index方法等。
 例如：
 
     ```python
-    class optix.optimizer.benchmark.BenchmarkInterface():
-        Bases: ABC
-        property num_prompts: Tuple[OptimizerConfigField] | None
-            #获取数据的请求数
-            Returns: Optional[Tuple[OptimizerConfigField]]
-            
-        property setter num_prompts: Tuple[OptimizerConfigField] | None
-            #设置获取数据的请求数
-            Returns: None
-            
-        property data_field: Tuple[OptimizerConfigField] | None
-            #获取data field属性 
-            Returns: Optional[Tuple[OptimizerConfigField]]
-            
-        abstract property setter data_field: Tuple[OptimizerConfigField] | None
-            #设置data field属性 
-            Returns: None
-        
-        abstract get_performance_index() → PerformanceIndex
-            #获取性能指标 
-            #Returns: 指标数据类
-        
-        abstract stop()
-            #运行时，其他的准备工作。 
-            Returns: None
-        
-        abstract update_command() → None
-            #服务启动前根据data_field更新服务启动命令。更新self.command属性。 
-            Returns: None
+    from optix.optimizer.interfaces.benchmark import BenchmarkInterface
+    from optix.config.config import PerformanceIndex
+
+
+    class VllmBenchMark(BenchmarkInterface):
+        """vLLM 性能测试工具适配实现。
+
+        ``data_field``、``num_prompts``、``stop`` 已由基类提供且可直接工作，
+        仅需实现下方必需的抽象成员。
+        """
+
+        def update_command(self) -> None:
+            # 启动前根据 data_field 生成测评工具启动命令，并写入 self.command。
+            ...
+
+        def get_performance_index(self) -> PerformanceIndex:
+            # 采集并返回性能指标。
+            ...
     ```
 
 2. 并在 `__init__.py` 文件中注册 benchmark，例如：
@@ -150,8 +139,8 @@
 
 3. 设置插件入口点
 
-    将自定义的内容的注册函数添加到入口组'optix.plugins'即可。
-    例如通过调用vllm_inference_optimization模块的register来注册，例如：
+    将自定义内容的注册函数添加到入口组'optix.plugins'即可。
+    例如通过调用vllm_inference_optimization模块的register来注册：
 
     ```toml
     [project.entry-points.'optix.plugins']
@@ -175,13 +164,13 @@
 5. 使用插件
 
     可以通过寻优工具的调用参数来指定插件实现的模块。
-    例如，新注册了服务框架vllm_infer和性能测试客户端vllm_infer_benchmark，先查看支持的服务和benchmark工具，是否包含刚刚注册的vllm_infer和vllm_infer_benchmark。例如：
+    例如，新注册了服务框架vllm_infer和性能测试客户端vllm_infer_benchmark，先查看支持的服务和benchmark工具，是否包含刚刚注册的vllm_infer和vllm_infer_benchmark。
 
     ```bash
     msmodeling optix -h
     ```
 
-    ```text
+    ```output
     options:
     -h, --help            show this help message and exit
     --load-breakpoint     Continue from where the last optimization was aborted.
@@ -207,9 +196,8 @@ def configure_pd_phase(self, *, phase_name, phase_config):
     """根据 prefill/decode 阶段刷新命令或流量语义。"""
 ```
 
-Prefill benchmark 插件必须在 Prefill 阶段把输出长度设置为 1 token，使请求在首 token 后结束，尽量消除 Decode
-过程对测量的影响；参数名由具体 benchmark 决定，例如通过自身命令配置传入等价的 `output_len=1`。P/D 两阶段插件都必须将请求吞吐以正数 `throughput` 返回，单位为 req/s。核心编排器直接使用该值作为各阶段 QPS，不使用 TTFT、TPOT 或并发数公式兜底。
+Prefill benchmark 插件必须在 Prefill 阶段把输出长度设置为 1 token，使请求在首 token 后结束，尽量消除 Decode过程对测量的影响；参数名由具体 benchmark 决定，例如通过自身命令配置传入等价的 `output_len=1`。P/D 两阶段插件都必须将请求吞吐以正数 `throughput` 返回，单位为 req/s。核心编排器直接使用该值作为各阶段 QPS，不使用 TTFT、TPOT 或并发数公式兜底。
 
-`pd_disagg` 只调用该扩展点搜索 Prefill 和 Decode 服务参数并推荐配比。用户启动完整 PD 服务后，使用普通
-`standard` 模式配置 `skip_pso=true` 和 `manage_simulator_lifecycle=false` 调整 benchmark 侧并发与请求率；
-该步骤不调用 PD simulator 插件。插件输出的 TTFT/TPOT 必须为秒，throughput 必须为 req/s。
+`pd_disagg` 只调用该扩展点搜索 Prefill 和 Decode 服务参数并推荐配比。用户启动完整 PD 服务后，使用普通`standard` 模式配置 `skip_pso=true` 和 `manage_simulator_lifecycle=false` 调整 benchmark 侧并发与请求率。
+
+该步骤不调用 PD simulator 插件。插件输出的 TTFT/TPOT 必须为s，throughput 必须为req/s。

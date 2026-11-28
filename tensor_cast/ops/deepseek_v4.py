@@ -16,7 +16,7 @@ from typing import Optional, Tuple
 import torch
 from torch._subclasses.fake_tensor import is_fake
 
-from ..quantize_utils import require_metadata_tensor, validate_hif8_kv_payload
+from ..quantize_utils import validate_hif8_kv_payload
 from ..utils import register_tensor_cast_op
 
 
@@ -37,10 +37,12 @@ def _(
 ) -> torch.Tensor:
     """Semantic op for writing V4 MLA window KV into cache.
 
-    V4's main attention path (Flash/Pro) materializes KV explicitly, then performs a
-    scatter-style cache update before sparse attention consumes the shared KV
-    memory. This op keeps that write visible in the semantic graph without
-    collapsing it back into the older `concat_and_cache_mla` abstraction.
+    V4's main attention path (Flash/Pro) materializes KV explicitly, then
+    performs a paged scatter-style cache update before sparse attention
+    consumes the shared KV memory. Prefill supplies one update row per valid
+    token and ``[block_id, block_offset]`` indices. This op keeps that write
+    visible in the semantic graph without collapsing it back into the older
+    `concat_and_cache_mla` abstraction.
 
     The op writes `kv` into `kv_cache` at `slot_mapping` positions and returns
     a functional handle to the updated cache (same shape/dtype as the input
@@ -105,7 +107,6 @@ def _(
     if kv_format not in (None, "hif8"):
         raise ValueError(f"Unsupported V4 KV format: {kv_format}")
     if kv_format == "hif8":
-        require_metadata_tensor(hidden_states)
         if kv_scale is None or rotate:
             raise ValueError("HIF8 compression requires a static scale and the main shared-KV stream")
         validate_hif8_kv_payload(kv_cache, kv_scale)
@@ -263,7 +264,6 @@ def _(
     if kv_format not in (None, "hif8"):
         raise ValueError(f"Unsupported V4 KV format: {kv_format}")
     if kv_format == "hif8":
-        require_metadata_tensor(q)
         if kv_scale is None:
             raise ValueError("HIF8 shared-KV attention requires a static scale")
         validate_hif8_kv_payload(kv, kv_scale)
