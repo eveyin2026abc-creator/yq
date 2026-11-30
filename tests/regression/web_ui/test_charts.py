@@ -45,6 +45,13 @@ class TestPickPlotFontName:
             "Microsoft YaHei",
             "SimHei",
             "PingFang SC",
+            "Noto Sans CJK SC",
+            "Noto Sans CJK JP",
+            "Source Han Sans SC",
+            "Source Han Sans CN",
+            "WenQuanYi Micro Hei",
+            "WenQuanYi Zen Hei",
+            "Arial Unicode MS",
             "DejaVu Sans",
         ]
         # Font should be one of the candidates or DejaVu Sans fallback

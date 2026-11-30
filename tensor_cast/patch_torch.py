@@ -224,6 +224,28 @@ def patch_masked_scatter():
 
 
 @contextlib.contextmanager
+def patch_grouped_mm_on_meta():
+    """Meta simulation cannot run the BF16 grouped_mm kernel."""
+    try:
+        from transformers.integrations import moe as moe_mod
+    except Exception:
+        yield
+        return
+    original = moe_mod._can_use_grouped_mm
+
+    def _can_use_grouped_mm(inputs, weight, offs):
+        if getattr(getattr(weight, "device", None), "type", None) == "meta":
+            return False
+        return original(inputs, weight, offs)
+
+    moe_mod._can_use_grouped_mm = _can_use_grouped_mm
+    try:
+        yield
+    finally:
+        moe_mod._can_use_grouped_mm = original
+
+
+@contextlib.contextmanager
 def patch_torch():
     """
     Apply all patches to PyTorch.
@@ -236,5 +258,6 @@ def patch_torch():
         patch_dtype_to_type(),
         prepare_freezing(),
         patch_masked_scatter(),
+        patch_grouped_mm_on_meta(),
     ):
         yield

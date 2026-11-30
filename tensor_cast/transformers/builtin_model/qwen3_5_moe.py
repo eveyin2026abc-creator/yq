@@ -98,7 +98,9 @@ def patch_method_for_qwen3_5(model):
         cache_params=None,
         cache_position=None,
         attention_mask=None,
+        **kwargs,
     ):
+        del kwargs
         # Route Qwen3.5 GatedDeltaNet through tensor_cast.linear_attention so
         # TensorCast can model mixed full/linear attention explicitly.
         del cache_params

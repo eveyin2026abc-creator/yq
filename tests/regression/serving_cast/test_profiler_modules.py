@@ -337,6 +337,10 @@ class TestProfilerInterface(unittest.TestCase):
             },
             clear=False,
         ):
+            import serving_cast.profiler as profiler_pkg
+
+            profiler_pkg.profiler_stime = fake_stime
+            profiler_pkg.profiler_utils = fake_utils
             module = fresh_import(PROFILER_INTERFACE_MODULE)
             module.init_profiling()
 

@@ -26,6 +26,7 @@ class QuantLinearBase(torch.nn.Module):
         #               instead but they are not set correctly when the linear layer is sharded.
         self.in_features = linear_layer.weight.shape[1]
         self.out_features = linear_layer.weight.shape[0]
+        self.weight_dtype = linear_layer.weight.dtype
         self.quant_config = quant_config
         self.dynamic_quant_dtype = quant_type_to_dynamic_quant_dtype(quant_config.quant_type)
 
@@ -87,6 +88,22 @@ class QuantLinearBase(torch.nn.Module):
             self.register_buffer("activation_offset", quant_config.activation_offset)
         else:
             self.register_buffer("activation_offset", None)
+
+    @property
+    def weight(self) -> torch.Tensor:
+        """Expose lightweight Linear-compatible weight metadata.
+
+        Some HF model code only inspects ``weight.shape`` or ``weight.dtype``
+        after TensorCast replaces a Linear with QuantLinearBase. Returning an
+        empty tensor preserves that public contract without dequantizing or
+        changing the quantized forward path.
+        """
+        return torch.empty(
+            self.out_features,
+            self.in_features,
+            dtype=self.weight_dtype,
+            device=self.qweight.device,
+        )
 
     def quantize_weight(
         self,

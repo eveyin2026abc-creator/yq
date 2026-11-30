@@ -443,11 +443,18 @@ class MiMoV2FlashRotaryEmbedding(nn.Module):
 
     def __init__(self, config: MiMoV2FlashConfig, is_swa, device=None):
         super().__init__()
-        # BC: "rope_type" was originally "type"
-        if hasattr(config, "rope_scaling") and isinstance(config.rope_scaling, dict):
-            self.rope_type = config.rope_scaling.get("rope_type", config.rope_scaling.get("type"))
+        # BC: "rope_type" was originally "type". Transformers 5.16 nests the
+        # scaling dict by layer type, so a flat lookup would leave rope_type unset.
+        rope_scaling = getattr(config, "rope_scaling", None)
+        if isinstance(rope_scaling, dict) and ("full_attention" in rope_scaling or "sliding_attention" in rope_scaling):
+            layer_type = "sliding_attention" if is_swa else "full_attention"
+            rope_scaling = rope_scaling.get(layer_type, {})
+        if isinstance(rope_scaling, dict):
+            self.rope_type = rope_scaling.get("rope_type", rope_scaling.get("type", "default"))
         else:
             self.rope_type = "llama3"
+        if self.rope_type is None:
+            self.rope_type = "default"
         self.max_seq_len_cached = config.max_position_embeddings
         self.original_max_seq_len = config.max_position_embeddings
 
@@ -469,7 +476,8 @@ class MiMoV2FlashRotaryEmbedding(nn.Module):
 
     @torch.no_grad()
     @dynamic_rope_update  # power user: used with advanced RoPE types (e.g. dynamic rope)
-    def forward(self, x, position_ids):
+    def forward(self, x, position_ids, layer_type=None):
+        del layer_type
         inv_freq_expanded = self.inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1).to(x.device)
         position_ids_expanded = position_ids[:, None, :].float()
 

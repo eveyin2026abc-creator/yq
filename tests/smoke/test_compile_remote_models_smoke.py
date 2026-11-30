@@ -24,8 +24,6 @@ test_vl_compile_glm45v           -> TestVLCompilePrefillNightly
                                     (test_glm45v_prefill_with_compile)
 """
 
-import pytest
-
 from tensor_cast.core.input_generator import generate_inputs
 from tensor_cast.core.model_builder import build_model
 from tensor_cast.core.model_runner import ModelRunner, ModelRunnerMetrics
@@ -69,7 +67,6 @@ def test_compile_deepseek_v31():
     assert model is not None
 
 
-@pytest.mark.nightly
 def test_vl_compile_glm45v():
     """VL model compile + inference; guards TestVLCompilePrefillNightly."""
     user_config = UserInputConfig(
