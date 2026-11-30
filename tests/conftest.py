@@ -194,6 +194,15 @@ def device() -> str:
     return "TEST_DEVICE"
 
 
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Print the failure line as it happens so a truncated CI log still has it."""
+    if not report.failed or report.when not in {"setup", "call"}:
+        return
+    text = getattr(report, "longreprtext", "") or ""
+    last = text.strip().splitlines()[-1] if text.strip() else report.when
+    print(f"FAIL {report.nodeid} {last}", flush=True)
+
+
 @pytest.fixture(scope="session")
 def model_zoo() -> dict[str, str]:
     """Canonical model aliases used by regression fixtures."""
