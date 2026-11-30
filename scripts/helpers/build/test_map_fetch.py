@@ -1,7 +1,7 @@
 """Resolve and download the external test_map used by CI gate.
 
-The default URL is the published map on ``eveyin1/msmodeling_pr``, branch
-``test-map/{base_branch}``. Same source as master.
+The default URL is the public OBS map for the base branch. The GitCode raw
+URL is rate-limited in CI and is not the default.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -23,9 +24,11 @@ _DOWNLOAD_TIMEOUT_SECONDS: Final = 30
 _TEST_MAP_FILENAME: Final = "test_map.json"
 _DEFAULT_CACHE: Final = ".msmodeling_cache"
 _TEST_MAP_URL_TEMPLATE: Final = (
-    "https://gitcode.com/api/v5/repos/eveyin1/msmodeling_pr/raw/test_map.json?ref=test-map/{branch}"
+    "https://mindstudio-pr.obs.cn-north-4.myhuaweicloud.com/msmodeling/sync/{branch}/test_map.json"
 )
-_TEST_MAP_ALLOWED_HOSTS: Final = frozenset({"gitcode.com"})
+_TEST_MAP_ALLOWED_HOSTS: Final = frozenset({"gitcode.com", "mindstudio-pr.obs.cn-north-4.myhuaweicloud.com"})
+_RETRY_STATUS: Final = frozenset({429, 500, 502, 503, 504})
+_RETRY_DELAYS_SECONDS: Final = (1, 2, 4)
 
 
 class MapFetchError(Exception):
@@ -33,7 +36,7 @@ class MapFetchError(Exception):
 
 
 def build_test_map_url(base_branch: str) -> str:
-    """Return the eveyin1 test_map URL for *base_branch*."""
+    """Return the published test_map URL for *base_branch*."""
     branch = base_branch.strip().lstrip("/")
     if not branch:
         raise ValueError("base_branch must be non-empty")
@@ -61,7 +64,7 @@ def resolve_test_map_path(
     base_branch: str,
     cache_dir: str | Path | None = None,
 ) -> Path:
-    """Return a usable test_map file, downloading from eveyin1 when needed.
+    """Return a usable test_map file, downloading the published map when needed.
 
     A configured path is used only when it is an existing file with a JSON
     object root. Otherwise the branch-scoped cache file is used, and missing
@@ -108,7 +111,7 @@ def resolve_test_map_path(
 
 
 def download_test_map(*, base_branch: str, dest: Path) -> None:
-    """Download the eveyin1 test_map for *base_branch* to *dest*."""
+    """Download the published test_map for *base_branch* to *dest*."""
     try:
         url = build_test_map_url(base_branch)
     except ValueError as exc:
@@ -117,24 +120,38 @@ def download_test_map(*, base_branch: str, dest: Path) -> None:
     tmp = dest.with_suffix(dest.suffix + ".tmp")
     logger.info("Downloading test_map from %s → %s", url, dest)
     try:
-        with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as response:
-            body = response.read()
+        body = _read_test_map_url(url)
         _validate_test_map_bytes(body, source=url)
         tmp.write_bytes(body)
         tmp.replace(dest)
     except MapFetchError:
         _cleanup_tmp(tmp)
         raise
-    except urllib.error.HTTPError as exc:
-        _cleanup_tmp(tmp)
-        raise MapFetchError(f"failed to download test_map from {url}: HTTP {exc.code} {exc.reason}") from exc
-    except urllib.error.URLError as exc:
-        _cleanup_tmp(tmp)
-        raise MapFetchError(f"failed to download test_map from {url}: {exc.reason}") from exc
     except OSError as exc:
         _cleanup_tmp(tmp)
         raise MapFetchError(f"failed to download test_map from {url} or write to {dest}: {exc}") from exc
     logger.info("test_map ready at %s (%d bytes)", dest, dest.stat().st_size)
+
+
+def _read_test_map_url(url: str) -> bytes:
+    delays = (0, *_RETRY_DELAYS_SECONDS)
+    last_error: MapFetchError | None = None
+    for attempt, delay in enumerate(delays):
+        if delay:
+            logger.warning("retrying test_map download in %ds (attempt %d)", delay, attempt + 1)
+            time.sleep(delay)
+        try:
+            with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            last_error = MapFetchError(f"failed to download test_map from {url}: HTTP {exc.code} {exc.reason}")
+            if exc.code not in _RETRY_STATUS:
+                raise last_error from exc
+        except urllib.error.URLError as exc:
+            last_error = MapFetchError(f"failed to download test_map from {url}: {exc.reason}")
+            raise last_error from exc
+    assert last_error is not None
+    raise last_error
 
 
 def _validate_test_map_template(template: str) -> None:

@@ -272,7 +272,7 @@ def test_run_test_suite_ci_gate_downloads_missing_map(
     assert run_test(build_options(is_test=True, suite="ci_gate", extras={"test_map_path": str(missing)})) == 0
     dest = cache / "test_map" / "develop" / "test_map.json"
     assert dest.is_file()
-    assert seen == ["https://gitcode.com/api/v5/repos/eveyin1/msmodeling_pr/raw/test_map.json?ref=test-map/develop"]
+    assert seen == ["https://mindstudio-pr.obs.cn-north-4.myhuaweicloud.com/msmodeling/sync/develop/test_map.json"]
     call = subprocess_capture.merged_output_calls[0]
     assert call["cmd"] == ["bash", str(repo_root / "scripts" / "run_ci_gate.sh")]
     assert call["env"]["MSMODELING_TEST_MAP_PATH"] == str(dest)

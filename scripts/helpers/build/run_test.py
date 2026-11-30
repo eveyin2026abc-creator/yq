@@ -39,11 +39,11 @@ def run_test(options: BuildOptions) -> int:
 
 
 def _run_requested_ci_gate(options: BuildOptions, raw: str) -> int:
-    """Run the gate for ``--suite ci_gate``, downloading eveyin1's map when needed."""
+    """Run the gate for ``--suite ci_gate``, downloading the published map when needed."""
     base_branch = options.extras.get("base_branch") or os.environ.get("MSMODELING_TEST_BASE_BRANCH", "master")
     cache_dir = os.environ.get("MSMODELING_CACHE")
     logger.info(
-        "suite=ci_gate base_branch=%s; resolving test_map from eveyin1 when the local file is missing",
+        "suite=ci_gate base_branch=%s; resolving the published test_map when the local file is missing",
         base_branch,
     )
     try:
