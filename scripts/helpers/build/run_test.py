@@ -127,9 +127,6 @@ def _run_ci_gate(options: BuildOptions, test_map_path: str) -> int:
     bootstrap("test")
 
     env = os.environ.copy()
-    if env.get("CI_PR") == "1" and not env.get("HF_ENDPOINT"):
-        env["HF_ENDPOINT"] = "https://hf-mirror.com"
-        logger.info("CI runner cannot use huggingface.co; HF_ENDPOINT=%s", env["HF_ENDPOINT"])
     env["MSMODELING_TEST_MAP_PATH"] = test_map_path
     env["MSMODELING_TEST_BASE_BRANCH"] = options.extras.get(
         "base_branch",

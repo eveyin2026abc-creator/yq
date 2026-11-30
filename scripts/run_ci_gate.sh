@@ -32,11 +32,6 @@ set -euo pipefail
 export MSMODELING_TEST_WEIGHTS_PRUNE="${MSMODELING_TEST_WEIGHTS_PRUNE:-0}"
 export MSMODELING_OFFLINE="${MSMODELING_OFFLINE:-0}"
 export MSMODELING_TEST_BASE_BRANCH="${MSMODELING_TEST_BASE_BRANCH:-master}"
-# The PR runner cannot reach huggingface.co (HTTP 503). The install guide already
-# points offline networks at this mirror; keep an explicit HF_ENDPOINT if one is set.
-if [[ -z "${HF_ENDPOINT:-}" && "${CI_PR:-}" == "1" ]]; then
-  export HF_ENDPOINT="https://hf-mirror.com"
-fi
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
