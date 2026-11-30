@@ -212,6 +212,11 @@
       "commit": "c1c9ed0c",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-master-20261201-0400.log": {
+      "commit": "9c7a5f0a",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }

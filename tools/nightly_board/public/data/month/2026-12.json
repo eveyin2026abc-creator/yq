@@ -1,0 +1,19 @@
+{
+  "year": 2026,
+  "month": 12,
+  "today": "2026-12-01",
+  "days": {
+    "2026-12-01": {
+      "status": "fail",
+      "branches": [
+        {
+          "branch": "master",
+          "status": "fail",
+          "failed": 2
+        }
+      ],
+      "runs": 1,
+      "failed": 2
+    }
+  }
+}

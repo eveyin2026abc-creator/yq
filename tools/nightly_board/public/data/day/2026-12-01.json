@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-01",
+  "today": "2026-12-01",
+  "runs": [
+    {
+      "log": "nightly-master-20261201-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-01",
+      "started": "2026-12-01 04:00",
+      "exit_code": 3,
+      "passed": 12401,
+      "failed": 2,
+      "errors": 0,
+      "duration_sec": 3561,
+      "coverage": {
+        "gate": "passed",
+        "line": 85.0,
+        "branch": 77.1
+      },
+      "failures": [
+        {
+          "node_id": "tests/regression/optix/test_pd_agent/test_context_cli.py::test_recollection_preserves_agent_space_and_fixed_target",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError: usage: collect_context.py [-h] --run-dir RUN_DIR [--run-id RUN_ID]"
+        },
+        {
+          "node_id": "tests/regression/optix/test_pd_agent/test_context_cli.py::test_model_change_rejected_without_overwriting_context",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "assert 2 == 0"
+        }
+      ],
+      "commit": "9c7a5f0a",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
+    }
+  ]
+}
