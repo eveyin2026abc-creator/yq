@@ -17,6 +17,7 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 from transformers import AutoConfig, AutoModel, DeepseekV3Config
+from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from transformers.cache_utils import Cache
 from transformers.models.deepseek_v3.modeling_deepseek_v3 import (
@@ -237,5 +238,20 @@ class DeepseekV32Model(DeepseekV3Model):
         self.post_init()
 
 
-AutoConfig.register("deepseek_v32", DeepseekV32Config)
-AutoModel.register(DeepseekV32Config, DeepseekV32Model)
+def _safe_register_auto_config() -> None:
+    """Skip when Transformers already ships this model type, as master does."""
+    model_type = DeepseekV32Config.model_type
+    if model_type in CONFIG_MAPPING:
+        return
+    AutoConfig.register(model_type, DeepseekV32Config)
+
+
+def _safe_register_auto_model() -> None:
+    try:
+        AutoModel.register(DeepseekV32Config, DeepseekV32Model)
+    except ValueError:
+        return
+
+
+_safe_register_auto_config()
+_safe_register_auto_model()

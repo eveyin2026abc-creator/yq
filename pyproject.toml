@@ -38,7 +38,7 @@ dependencies = [
     "strenum>=0.4.15",
     "torch>=2.7,<=2.10",
     "torchvision>=0.25.0",
-    "transformers>=5.3.0,<5.8.0",
+    "transformers>=5.16.0,<5.17.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -101,4 +101,7 @@ ci = [
     "pytest-cov>=7.1.0",
     "tomli>=2.0; python_version < '3.11'",
     "types-colorama>=0.4.15",
+]
+build = [
+    "tomli>=2.0 ; python_full_version < '3.11'",
 ]

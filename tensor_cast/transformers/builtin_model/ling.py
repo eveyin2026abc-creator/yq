@@ -4,6 +4,7 @@ from typing import Optional, Tuple
 
 import torch
 from transformers import AutoConfig, AutoModel
+from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from tensor_cast.layers.attention import flash_attention_forward
 from tensor_cast.transformers.custom_model_registry import (
@@ -27,8 +28,9 @@ from ..utils import replace_module
 from .bailing_moe_hf.configuration_bailing_moe_v2 import BailingMoeV2Config
 from .bailing_moe_hf.modeling_bailing_moe_v2 import BailingMoeV2Model
 
-AutoConfig.register("bailing_moe", BailingMoeV2Config)
-AutoModel.register(BailingMoeV2Config, BailingMoeV2Model)
+if "bailing_moe" not in CONFIG_MAPPING:
+    AutoConfig.register("bailing_moe", BailingMoeV2Config)
+AutoModel.register(BailingMoeV2Config, BailingMoeV2Model, exist_ok=True)
 
 
 register_model_profile(

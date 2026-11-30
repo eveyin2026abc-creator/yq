@@ -298,6 +298,16 @@ class AutoModelConfigLoader:
             hf_config = AutoConfig.from_pretrained(model_id, trust_remote_code=False)
             self.is_transformers_natively_supported = True
         except Exception:
+            # Transformers 5.16 removed is_torch_fx_available, but Hub modeling
+            # files still import it. Restore the symbol before remote code runs.
+            from transformers.utils import import_utils
+
+            if not hasattr(import_utils, "is_torch_fx_available"):
+
+                def is_torch_fx_available() -> bool:
+                    return False
+
+                import_utils.is_torch_fx_available = is_torch_fx_available
             hf_config = AutoConfig.from_pretrained(model_id, trust_remote_code=True)
 
             # TODO: Maybe add a config for user to set model_type
