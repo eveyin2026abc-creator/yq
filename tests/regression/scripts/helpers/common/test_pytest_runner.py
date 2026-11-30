@@ -381,7 +381,8 @@ def test_build_pytest_cmd_assembles_expected_flags(
     assert "--dist" in cmd
     assert "worksteal" in cmd
     assert "-q" in cmd
-    assert "--tb=line" in cmd
+    assert "--tb=short" in cmd
+    assert "--maxfail=3" in cmd
     assert "--disable-warnings" in cmd
     assert "--junit-xml=out.xml" in cmd
 

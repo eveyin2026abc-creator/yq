@@ -24,7 +24,8 @@ PYTEST_IGNORE_ADDOPTS: Final[list[str]] = ["-o", "addopts="]
 
 _DEFAULT_RUN_ARGS: Final[tuple[str, ...]] = (
     "-q",
-    "--tb=line",
+    "--tb=short",
+    "--maxfail=3",
     "--disable-warnings",
 )
 
