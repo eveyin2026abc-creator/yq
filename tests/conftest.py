@@ -101,6 +101,9 @@ def _cache_dir_configured() -> bool:
 
 
 def pytest_sessionstart(session) -> None:
+    from huggingface_hub import constants
+
+    print(f"HUB_ENDPOINT={constants.ENDPOINT}", flush=True)
     _apply_hub_offline_env()
     if not _cache_dir_configured():
         return
@@ -195,12 +198,15 @@ def device() -> str:
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    """Print the failure line as it happens so a truncated CI log still has it."""
+    """Print the Hub error as it happens so a truncated CI log still has it."""
     if not report.failed or report.when not in {"setup", "call"}:
         return
     text = getattr(report, "longreprtext", "") or ""
-    last = text.strip().splitlines()[-1] if text.strip() else report.when
-    print(f"FAIL {report.nodeid} {last}", flush=True)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    chosen = next((line for line in lines if "couldn't connect" in line or line.startswith("E   OSError")), "")
+    if not chosen and lines:
+        chosen = lines[-1]
+    print(f"FAIL {report.nodeid} {chosen}", flush=True)
 
 
 @pytest.fixture(scope="session")
