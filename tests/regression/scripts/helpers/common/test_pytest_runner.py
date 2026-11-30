@@ -357,7 +357,7 @@ def test_build_pytest_cmd_includes_ignore_addopts_and_marker(
     assert "pytest" in cmd
     assert PYTEST_IGNORE_ADDOPTS[0] in cmd
     assert "not npu" in cmd
-    assert "-vv" in cmd
+    assert "-q" in cmd
 
 
 def test_build_pytest_cmd_assembles_expected_flags(
@@ -380,9 +380,8 @@ def test_build_pytest_cmd_assembles_expected_flags(
     assert "2" in cmd
     assert "--dist" in cmd
     assert "worksteal" in cmd
-    assert "-vv" in cmd
-    assert "--tb=short" in cmd
-    assert "--durations=20" in cmd
+    assert "-q" in cmd
+    assert "--tb=line" in cmd
     assert "--disable-warnings" in cmd
     assert "--junit-xml=out.xml" in cmd
 

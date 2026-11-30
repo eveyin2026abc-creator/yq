@@ -23,9 +23,8 @@ _NOT_FOUND_RE = re.compile(r"^ERROR: not found: ([^\n\r]+)", re.MULTILINE)
 PYTEST_IGNORE_ADDOPTS: Final[list[str]] = ["-o", "addopts="]
 
 _DEFAULT_RUN_ARGS: Final[tuple[str, ...]] = (
-    "-vv",
-    "--tb=short",
-    "--durations=20",
+    "-q",
+    "--tb=line",
     "--disable-warnings",
 )
 
