@@ -303,7 +303,7 @@ def test_builtin_bf16_calibration_cannot_match_hif8_cache():
     from tensor_cast.performance_model.calibration.profile import ProfileCalibrationDataSource
 
     profile = (
-        Path(__file__).parents[3]
+        Path(__file__).parents[4]
         / "tensor_cast/performance_model/calibration/profiles/a3_vllm018_cann85_profile.sqlite"
     )
     device = ATLAS_800.A3_752T_128G_DIE

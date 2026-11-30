@@ -33,7 +33,7 @@ from tensor_cast.performance_model.profiling_database.query_demand import (
     load_query_demand_traces,
 )
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 DATABASE: Path | None = None
 
 

@@ -532,7 +532,7 @@ def test_sparse_attention_requires_sinks_without_runtime_metadata(replay_on_cpu,
 def _shared_stack_mapping():
     import yaml
 
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[4]
     database = root / "tensor_cast/performance_model/profiling_database/data/ATLAS_800_A3_752T_128G_DIE/vllm_ascend"
     return yaml.safe_load(
         (database / "vllm0.23.0rc1_torch2.10.0_cann9.0.1/op_mapping.yaml").read_text(encoding="utf-8")

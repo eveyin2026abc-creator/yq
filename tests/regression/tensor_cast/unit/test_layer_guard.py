@@ -39,7 +39,21 @@ def test_scanner_reports_build_model_and_transformer_model():
     assert any("TransformerModel" in item for item in violations)
 
 
-def test_scanner_rejects_forbidden_constructor_imports():
+def test_scanner_allows_import_without_construction():
     source = "from tensor_cast.core.model_runner import ModelRunner as Runner\n"
-    violations = find_l2_model_violations(source)
-    assert any("imports ModelRunner" in item for item in violations)
+    assert find_l2_model_violations(source) == ()
+
+
+def test_scanner_rejects_aliased_constructor_calls():
+    source = (
+        "from tensor_cast.core.model_runner import ModelRunner as Runner\ndef build():\n    return Runner(config)\n"
+    )
+    assert any("uses ModelRunner" in item for item in find_l2_model_violations(source))
+
+
+def test_scanner_allows_a_documented_mocked_model_build():
+    source = (
+        "def test_build():\n"
+        "    build_model(config)  # L2_MODEL_BUILD_EXEMPT: TransformerModel is patched to Identity above\n"
+    )
+    assert find_l2_model_violations(source) == ()

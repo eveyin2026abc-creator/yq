@@ -45,7 +45,7 @@ MODEL = 'owner/Workflow-Model'
 
 @pytest.mark.parametrize('tp,batch', [(1, 37), (16, 173)])
 def test_shipped_glm_decode_matches_native_batched_mla_contract(tp, batch):
-    template = Path(__file__).resolve().parents[3] / 'template_engine/templates/glm_5_3_cmp_on.json.xz'
+    template = Path(__file__).resolve().parents[4] / 'template_engine/templates/glm_5_3_cmp_on.json.xz'
     graph = load_template_graph(template)
     cfg = dict(
         model_id='zai-org/GLM-5.3',
@@ -270,7 +270,7 @@ def test_supplied_graph_registers_tagged_weights_as_resident(monkeypatch):
 def template_workflow_script():
     import importlib.util
 
-    path = Path(__file__).resolve().parents[3] / '.agents/skills/msmodeling-template-workflow/scripts/workflow.py'
+    path = Path(__file__).resolve().parents[4] / '.agents/skills/msmodeling-template-workflow/scripts/workflow.py'
     spec = importlib.util.spec_from_file_location('template_workflow_under_test', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1603,7 +1603,9 @@ def test_deferred_model_preserves_compile_config_and_compiles_on_native_fallback
     monkeypatch.setattr(model_builder, 'ConfigResolver', Resolver)
     monkeypatch.setattr(model_builder, 'TransformerModel', lambda *_a, **_kw: model)
     monkeypatch.setattr(model_builder, 'compile_model', lambda value, cfg: seen.append((value, cfg)) or value)
-    assert model_builder.build_model(user, defer_compile=True) is model
+    assert (
+        model_builder.build_model(user, defer_compile=True) is model
+    )  # L2_MODEL_BUILD_EXEMPT: TransformerModel is patched to Identity above
     assert seen == []
     runner = object.__new__(ModelRunner)
     runner.user_input, runner.model, runner._compile_deferred = user, model, True

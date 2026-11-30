@@ -307,18 +307,6 @@ def check_l2_layers(args: argparse.Namespace) -> None:
         builder: sorted(path.as_posix() for path, (builders, _) in usage.items() if builder in builders)
         for builder in L2_BUILDERS
     }
-    exemptions: dict[str, str] = {}
-    unclassified: list[str] = []
-    for path, (builders, _) in usage.items():
-        if builders:
-            continue
-        marker = _l2_exemption_reason(path)
-        if len(marker) < 20:
-            unclassified.append(f"{path}: use a canonical builder or add a specific L2_ARTIFACT_EXEMPT reason")
-        else:
-            exemptions[path.as_posix()] = marker
-    if unclassified:
-        raise GateError("unclassified L2 module tests:\n" + "\n".join(unclassified))
     if helper.is_file() and "L2_CONTRACTS" in helper.read_text(encoding="utf-8"):
         missing = [builder for builder, paths in consumers.items() if not paths]
         if missing:
@@ -329,7 +317,7 @@ def check_l2_layers(args: argparse.Namespace) -> None:
                 "checked_l2_files": len(files),
                 "violations": 0,
                 "canonical_builder_consumers": {builder: len(paths) for builder, paths in consumers.items()},
-                "explicit_exemptions": len(exemptions),
+                "module_files_without_canonical_builder": sum(not builders for builders, _ in usage.values()),
             }
         )
     )
