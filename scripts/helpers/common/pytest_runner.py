@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
@@ -156,11 +157,68 @@ def count_collected_tests(targets: Sequence[str], *, marker: str) -> int:
     return len(collect_test_node_ids(targets, marker=marker))
 
 
+def _cgroup_cpu_limit() -> int | None:
+    """Return the container CPU quota in whole CPUs, or None when unlimited.
+
+    ``os.cpu_count()`` reports the host inside many CI containers. Starting one
+    pytest-xdist worker per host CPU oversubscribes the pod and kills workers.
+    """
+    v2 = _read_cpu_max(Path("/sys/fs/cgroup/cpu.max"))
+    if v2 is not None:
+        return v2
+    return _read_cpu_quota_files(
+        Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
+        Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
+    )
+
+
+def _read_cpu_max(path: Path) -> int | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    parts = text.split()
+    if len(parts) != 2 or parts[0] == "max":
+        return None
+    return _whole_cpus(parts[0], parts[1])
+
+
+def _read_cpu_quota_files(quota_path: Path, period_path: Path) -> int | None:
+    try:
+        quota = quota_path.read_text(encoding="utf-8").strip()
+        period = period_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if quota == "-1":
+        return None
+    return _whole_cpus(quota, period)
+
+
+def _whole_cpus(quota: str, period: str) -> int | None:
+    try:
+        quota_us = int(quota)
+        period_us = int(period)
+    except ValueError:
+        return None
+    if quota_us <= 0 or period_us <= 0:
+        return None
+    return max(1, quota_us // period_us)
+
+
+def schedulable_cpu_count() -> int:
+    """CPUs this process may use: host count, capped by a cgroup quota."""
+    host = os.cpu_count() or 1
+    limit = _cgroup_cpu_limit()
+    if limit is None:
+        return host
+    return max(1, min(host, limit))
+
+
 def xdist_worker_args(collected_count: int) -> list[str]:
     """Return pytest-xdist flags sized to the collected test count."""
     if collected_count == 0:
         return []
-    worker_count = min(os.cpu_count() or 1, max(collected_count, 1))
+    worker_count = min(schedulable_cpu_count(), max(collected_count, 1))
     return ["-n", str(worker_count), "--dist", "worksteal"]
 
 
