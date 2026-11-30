@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Final
 
 from scripts.helpers._paths import REPO_ROOT
 from scripts.helpers.build.bootstrap import bootstrap
+from scripts.helpers.build.test_map_fetch import MapFetchError, resolve_test_map_path
 from scripts.helpers.common._logging import setup_logger
 from scripts.helpers.common.subprocess_stream import run_merged_output
 
@@ -27,12 +28,34 @@ logger: Final = setup_logger("build")
 def run_test(options: BuildOptions) -> int:
     """Run full ``pytest tests``, or CI gate when test_map is provided."""
     raw = options.extras.get("test_map_path") or os.environ.get("MSMODELING_TEST_MAP_PATH")
+    if options.suite == "ci_gate":
+        return _run_requested_ci_gate(options, (raw or "").strip())
     if not raw or not raw.strip():
         logger.warning(
             "MSMODELING_TEST_MAP_PATH not set; falling back to full pytest suite. Set it explicitly to use CI gate.",
         )
         return _run_full_suite(options)
     return _run_ci_gate(options, raw.strip())
+
+
+def _run_requested_ci_gate(options: BuildOptions, raw: str) -> int:
+    """Run the gate for ``--suite ci_gate``, downloading eveyin1's map when needed."""
+    base_branch = options.extras.get("base_branch") or os.environ.get("MSMODELING_TEST_BASE_BRANCH", "master")
+    cache_dir = os.environ.get("MSMODELING_CACHE")
+    logger.info(
+        "suite=ci_gate base_branch=%s; resolving test_map from eveyin1 when the local file is missing",
+        base_branch,
+    )
+    try:
+        test_map_path = resolve_test_map_path(
+            configured=raw or None,
+            base_branch=base_branch,
+            cache_dir=cache_dir,
+        )
+    except MapFetchError as exc:
+        logger.error("%s", exc)
+        return 1
+    return _run_ci_gate(options, str(test_map_path))
 
 
 def _run_teed(cmd: list[str], *, env: dict[str, str], log_path: Path) -> int:
