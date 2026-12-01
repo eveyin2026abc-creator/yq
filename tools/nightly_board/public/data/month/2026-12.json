@@ -21,16 +21,21 @@
       "failed": 2
     },
     "2026-12-02": {
-      "status": "pass",
+      "status": "fail",
       "branches": [
         {
           "branch": "master",
           "status": "pass",
           "failed": 0
+        },
+        {
+          "branch": "26.3.0",
+          "status": "fail",
+          "failed": 1
         }
       ],
-      "runs": 1,
-      "failed": 0
+      "runs": 2,
+      "failed": 1
     }
   }
 }
