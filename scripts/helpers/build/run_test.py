@@ -29,6 +29,7 @@ from scripts.helpers.build.bootstrap import bootstrap, fail_fast
 from scripts.helpers.build.runtime_env import apply_test_defaults
 from scripts.helpers.build.test_map_fetch import MapFetchError, resolve_test_map_path
 from scripts.helpers.common._logging import setup_logger
+from scripts.helpers.common.pytest_runner import schedulable_cpu_count, xdist_worker_args
 from scripts.helpers.common.subprocess_stream import run_merged_output
 from scripts.helpers.defaults import DEFAULT_BASE_BRANCH, PYTEST_XDIST_ARGS
 
@@ -109,13 +110,13 @@ def _write_summary(*, exit_code: int, mode: str, test_map_path: str | None, star
     )
 
 
-def _run_full_suite(options: BuildOptions) -> int:
+def _run_full_suite(options: BuildOptions, xdist_args: tuple[str, ...] = PYTEST_XDIST_ARGS) -> int:
     """Run ``pytest tests`` with pyproject markers plus xdist worksteal."""
     uv_path = bootstrap("test")
     env = _apply_extras(apply_test_defaults(), options)
     log_path = _TEST_REPORTS_DIR / "full_suite.log"
     started = time.monotonic()
-    cmd = [uv_path, "run", "pytest", "tests", *PYTEST_XDIST_ARGS]
+    cmd = [uv_path, "run", "pytest", "tests", *xdist_args]
     exit_code = _run_teed(cmd, env=env, log_path=log_path)
     _write_summary(exit_code=exit_code, mode="full", test_map_path=None, started=started)
     return exit_code
@@ -177,15 +178,11 @@ def _run_ci_gate(options: BuildOptions) -> int:
             cache_dir=cache_dir,
         )
     except MapFetchError as exc:
-        logger.error("%s", exc)
-        logger.error(
-            "Cannot start CI gate without a test_map. "
-            "Fix network/OBS access, set MSMODELING_TEST_MAP_PATH to an existing file, "
-            "or pass -e test_map_path=/path/to/test_map.json. "
-            "Wrong MSMODELING_TEST_BASE_BRANCH also yields 404 (URL uses that branch name). "
-            "For a full local run without test_map: python build.py test --suite full"
+        logger.warning(
+            "test_map unavailable (%s); running the full test suite instead of the incremental gate.",
+            exc,
         )
-        return 1
+        return _run_full_suite(options, xdist_args=tuple(xdist_worker_args(schedulable_cpu_count())))
 
     bootstrap("test")
     env["UV_NO_SYNC"] = "1"
