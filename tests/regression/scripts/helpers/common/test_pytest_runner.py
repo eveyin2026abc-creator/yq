@@ -58,6 +58,12 @@ def test_pytest_ignore_addopts_value() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _unlimited_cgroup_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep worker-count assertions off this process's real CPU quota."""
+    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: None)
+
+
 def test_xdist_worker_args_zero_returns_empty() -> None:
     assert xdist_worker_args(0) == []
 
@@ -66,7 +72,6 @@ def test_xdist_worker_args_positive_caps_at_cpu_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
-    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: None)
     assert xdist_worker_args(3) == ["-n", "3", "--dist", "worksteal"]
 
 
@@ -74,7 +79,6 @@ def test_xdist_worker_args_limited_by_cpu_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: 2)
-    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: None)
     assert xdist_worker_args(100) == ["-n", "2", "--dist", "worksteal"]
 
 
@@ -82,7 +86,6 @@ def test_xdist_worker_args_cpu_count_none_uses_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: None)
-    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: None)
     assert xdist_worker_args(5) == ["-n", "1", "--dist", "worksteal"]
 
 
