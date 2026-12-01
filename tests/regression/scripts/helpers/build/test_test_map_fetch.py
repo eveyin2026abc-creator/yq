@@ -209,6 +209,16 @@ def test_download_custom_host_omits_token(tmp_path: Path, monkeypatch: pytest.Mo
         download_test_map(base_branch="master", dest=tmp_path / "test_map.json")
 
 
+def test_gitcode_subdomain_receives_token_other_hosts_do_not() -> None:
+    from scripts.helpers.build.test_map_fetch import _receives_gitcode_token
+
+    assert _receives_gitcode_token("https://gitcode.com/test_map.json")
+    assert _receives_gitcode_token("https://raw.gitcode.com/test_map.json")
+    assert _receives_gitcode_token("https://api.gitcode.com/test_map.json")
+    assert not _receives_gitcode_token("https://notgitcode.com/test_map.json")
+    assert not _receives_gitcode_token("https://artifacts.example.com/test_map.json")
+
+
 def test_redirect_drops_token_outside_gitcode() -> None:
     from scripts.helpers.build.test_map_fetch import _TokenBoundRedirectHandler
 

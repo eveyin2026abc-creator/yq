@@ -75,22 +75,28 @@ def test_xdist_worker_args_positive_caps_at_cpu_count(
     assert xdist_worker_args(3) == ["-n", "3", "--dist", "worksteal"]
 
 
-def test_xdist_worker_args_limited_by_cpu_count(
+def test_xdist_worker_args_limited_by_affinity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(os, "cpu_count", lambda: 128)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(2)))
     assert xdist_worker_args(100) == ["-n", "2", "--dist", "worksteal"]
 
 
-def test_xdist_worker_args_cpu_count_none_uses_one(
+def test_xdist_worker_args_affinity_error_uses_cpu_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    def _boom(_pid: int) -> set[int]:
+        raise OSError("affinity unavailable")
+
+    monkeypatch.setattr(os, "sched_getaffinity", _boom)
     monkeypatch.setattr(os, "cpu_count", lambda: None)
     assert xdist_worker_args(5) == ["-n", "1", "--dist", "worksteal"]
 
 
 def test_xdist_worker_args_caps_at_cgroup_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: 128)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(128)))
     monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: 32)
     assert schedulable_cpu_count() == 32
     assert xdist_worker_args(4000) == ["-n", "32", "--dist", "worksteal"]

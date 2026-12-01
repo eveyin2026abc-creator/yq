@@ -302,6 +302,7 @@ def test_run_test_download_failure_runs_full_suite(
 
     monkeypatch.delenv("MSMODELING_TEST_MAP_PATH", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 128)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(128)))
     monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: 32)
     full_calls: list[tuple[BuildSuite, tuple[str, ...]]] = []
 
@@ -318,6 +319,7 @@ def test_run_test_download_failure_runs_full_suite(
         assert run_test(build_options(is_test=True, suite=BuildSuite.CI_GATE)) == 0
     assert full_calls == [(BuildSuite.CI_GATE, ("-n", "32", "--dist", "worksteal"))]
     assert "running the full test suite" in caplog.text
+    assert "ATOMGIT_TOKEN" in caplog.text
     assert "HTTP 404" in caplog.text
 
 

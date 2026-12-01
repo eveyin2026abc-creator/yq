@@ -34,8 +34,9 @@ logger: Final = logging.getLogger("build.test_map")
 # The map is one JSON file; hanging forever is worse than failing the gate.
 _DOWNLOAD_TIMEOUT_SECONDS: Final = 30
 # Fixed identity boundary. The download allowlist may add other hosts, but
-# ATOMGIT_TOKEN is never sent to them.
-_GITCODE_TOKEN_HOSTS: Final = frozenset({"gitcode.com", "api.gitcode.com"})
+# ATOMGIT_TOKEN is sent only to gitcode.com and its subdomains (for example
+# api.gitcode.com and raw.gitcode.com). Adding a host to
+# MSMODELING_TEST_MAP_ALLOWED_HOSTS does not by itself attach the token.
 
 
 class MapFetchError(Exception):
@@ -153,7 +154,8 @@ def _hostname(url: str) -> str:
 
 
 def _receives_gitcode_token(url: str) -> bool:
-    return _hostname(url) in _GITCODE_TOKEN_HOSTS
+    host = _hostname(url)
+    return host == "gitcode.com" or host.endswith(".gitcode.com")
 
 
 def _fetch(request: urllib.request.Request):

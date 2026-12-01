@@ -272,19 +272,55 @@ def count_collected_tests(targets: Sequence[str], *, marker: str) -> int:
     return len(collect_test_node_ids(targets, marker=marker))
 
 
+def _visible_cpu_count() -> int:
+    """CPUs this process may run on.
+
+    Python 3.11 ``os.cpu_count()`` is the machine logical CPU count, not the
+    cpuset or affinity mask. A container with ``cpu.max`` of ``max`` and a
+    32-CPU cpuset would still look like 128. ``sched_getaffinity`` sees the pin.
+    """
+    try:
+        cpus = os.sched_getaffinity(0)
+    except (AttributeError, OSError):
+        cpus = set()
+    if cpus:
+        return len(cpus)
+    return os.cpu_count() or 1
+
+
+def _cpu_max_is_unlimited(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    parts = text.split()
+    return len(parts) == 2 and parts[0] == "max"
+
+
 def _cgroup_cpu_limit() -> int | None:
     """Return the container CPU quota in whole CPUs, or None when unlimited.
 
-    ``os.cpu_count()`` reports the host inside many CI containers. Starting one
-    pytest-xdist worker per host CPU oversubscribes the pod and kills workers.
+    Starting one pytest-xdist worker per machine CPU oversubscribes a pod
+    whose quota or cpuset is smaller. The choice is logged so a later ``-n``
+    jump can be traced to a quota file, ``max``, or a missing file.
     """
-    v2 = _read_cpu_max(Path("/sys/fs/cgroup/cpu.max"))
+    v2_path = Path("/sys/fs/cgroup/cpu.max")
+    v2 = _read_cpu_max(v2_path)
     if v2 is not None:
+        logger.info("cgroup CPU quota: %d from %s", v2, v2_path)
         return v2
-    return _read_cpu_quota_files(
+    if _cpu_max_is_unlimited(v2_path):
+        logger.info("cgroup CPU quota: %s is max; worker cap uses affinity", v2_path)
+        return None
+    v1 = _read_cpu_quota_files(
         Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
         Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
     )
+    if v1 is not None:
+        logger.info("cgroup CPU quota: %d from cgroup v1 cpu.cfs_quota_us", v1)
+        return v1
+    logger.info("cgroup CPU quota: no readable cpu.max or v1 cfs quota; worker cap uses affinity")
+    return None
 
 
 def _read_cpu_max(path: Path) -> int | None:
@@ -321,12 +357,12 @@ def _whole_cpus(quota: str, period: str) -> int | None:
 
 
 def schedulable_cpu_count() -> int:
-    """CPUs this process may use: host count, capped by a cgroup quota."""
-    host = os.cpu_count() or 1
+    """CPUs this process may use: affinity, capped by a cgroup quota."""
+    visible = _visible_cpu_count()
     limit = _cgroup_cpu_limit()
     if limit is None:
-        return host
-    return max(1, min(host, limit))
+        return visible
+    return max(1, min(visible, limit))
 
 
 def xdist_worker_args(collected_count: int) -> list[str]:
