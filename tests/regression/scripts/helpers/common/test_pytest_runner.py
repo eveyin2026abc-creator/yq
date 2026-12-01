@@ -29,12 +29,14 @@ from scripts.helpers.common.pytest_runner import (
     _parse_collect_only_node_ids,
     _parse_not_found_node_ids,
     _parse_plugin_node_ids,
+    _read_cpu_max,
     _run_collect_only,
     build_pytest_cmd,
     collect_all_test_node_ids,
     collect_test_node_ids,
     count_collected_tests,
     filter_collectable_node_ids,
+    schedulable_cpu_count,
     xdist_worker_args,
 )
 from tests.helpers.fake_subprocess import FakeCompleted
@@ -61,6 +63,7 @@ def test_xdist_worker_args_positive_caps_at_cpu_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: None)
     assert xdist_worker_args(3) == ["-n", "3", "--dist", "worksteal"]
 
 
@@ -68,6 +71,7 @@ def test_xdist_worker_args_limited_by_cpu_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: None)
     assert xdist_worker_args(100) == ["-n", "2", "--dist", "worksteal"]
 
 
@@ -75,7 +79,24 @@ def test_xdist_worker_args_cpu_count_none_uses_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: None)
+    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: None)
     assert xdist_worker_args(5) == ["-n", "1", "--dist", "worksteal"]
+
+
+def test_xdist_worker_args_caps_at_cgroup_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 128)
+    monkeypatch.setattr("scripts.helpers.common.pytest_runner._cgroup_cpu_limit", lambda: 32)
+    assert schedulable_cpu_count() == 32
+    assert xdist_worker_args(4000) == ["-n", "32", "--dist", "worksteal"]
+
+
+def test_read_cpu_max_unlimited_and_quota(tmp_path: Path) -> None:
+    unlimited = tmp_path / "unlimited"
+    unlimited.write_text("max 100000\n", encoding="utf-8")
+    assert _read_cpu_max(unlimited) is None
+    quota = tmp_path / "quota"
+    quota.write_text("3200000 100000\n", encoding="utf-8")
+    assert _read_cpu_max(quota) == 32
 
 
 # ---------------------------------------------------------------------------
