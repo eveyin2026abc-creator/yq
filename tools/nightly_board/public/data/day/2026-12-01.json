@@ -37,10 +37,25 @@
         }
       ],
       "commit": "9c7a5f0a",
-      "ci_miss_reason": "",
-      "issue_numbers": [],
-      "issues": [],
-      "loop": "未建 issue"
+      "ci_miss_reason": "今早 master Nightly（9c7a5f0a，04:00）失败 2 个用例：tests/regression/optix/test_pd_agent/test_context_cli.py::test_recollection_preserves_agent_space_and_fixed_target 和同文件的 test_model_change_rejected_without_overwriting_context。两条都在第一次 collect() 退出码 2，stderr 是「配置项 ssh_user 缺失或为空（[[vllm_pd.nodes]] 第 1 项）」。引入提交是 4755eaf5，即 !1192（wzjQAQ）合入 master：vllm_pd 的 ssh_user 从默认 root 改为必填。该提交改了 contrib/optix/vllm_pd_simulator/vllm_pd_simulator/config.py，并更新了 tests/regression/optix/test_optimizer/test_pd_ssh_user_baseline.py 与 tests/regression/optix/test_pd_agent/test_config_generation.py，没有改 test_context_cli.py。这两条失败用例没有 nightly、npu、network、benchmark 标记，因此落在 Nightly Wave A（not npu and not benchmark and not network）。这不是 test map 漏选。CI 门禁只有产品目录里的源码改动才会拿 test map 反查回归用例。产品根是 cli/、optix/、serving_cast/、tensor_cast/、web_ui/、scripts/、tools/，不含 contrib/。config.py 被分成 unscoped Python，门禁不会查 test map，test_context_cli.py 本身就不会被选上。这次实际执行的是 diff 里新增或修改的测试：test_pd_ssh_user_baseline.py 和 test_config_generation.py。该提交也没有改动 pyproject.toml、uv.lock 等会触发全量 tests/ 的配置文件。已提 issue 703，指派给 wzjQAQ。",
+      "issue_numbers": [
+        703
+      ],
+      "issues": [
+        {
+          "number": 703,
+          "state": "open",
+          "closed": false,
+          "title": "[Bug] !1192 强制 ssh_user 后 test_context_cli 两条 Nightly 失败",
+          "html_url": "https://gitcode.com/Ascend/msmodeling/issues/703",
+          "assignees": [
+            "wzjQAQ"
+          ],
+          "created_at": "2026-12-01 10:10",
+          "error": ""
+        }
+      ],
+      "loop": "未闭环"
     },
     {
       "log": "nightly-26.3.0-20261201-0600.log",

@@ -1,6 +1,16 @@
 {
   "today": "2026-12-01",
-  "issues": [],
+  "issues": [
+    {
+      "number": 703,
+      "title": "[Bug] !1192 强制 ssh_user 后 test_context_cli 两条 Nightly 失败",
+      "html_url": "https://gitcode.com/Ascend/msmodeling/issues/703",
+      "assignees": [
+        "wzjQAQ"
+      ],
+      "introduced": "2026-12-01 10:10"
+    }
+  ],
   "sync_ok": true,
   "sync_errors": []
 }
