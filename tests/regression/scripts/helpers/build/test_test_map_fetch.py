@@ -239,6 +239,33 @@ def test_redirect_drops_token_outside_gitcode() -> None:
     assert left.get_header("Authorization") is None
 
 
+def test_fetch_opens_with_token_bound_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.helpers.build.test_map_fetch import _TokenBoundRedirectHandler, _fetch
+
+    seen: dict[str, object] = {}
+
+    class _Opener:
+        def open(self, request: object, timeout: float = 0) -> object:
+            seen["request"] = request
+            seen["timeout"] = timeout
+            return object()
+
+    def fake_build_opener(*handlers: object) -> _Opener:
+        seen["handlers"] = handlers
+        return _Opener()
+
+    monkeypatch.setattr(
+        "scripts.helpers.build.test_map_fetch.urllib.request.build_opener",
+        fake_build_opener,
+    )
+    request = urllib.request.Request("https://gitcode.com/test_map.json")
+    assert _fetch(request) is not None
+    assert seen["request"] is request
+    assert seen["timeout"] == 30
+    handlers = seen["handlers"]
+    assert handlers == (_TokenBoundRedirectHandler,)
+
+
 def test_download_refuses_without_token(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

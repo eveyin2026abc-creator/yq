@@ -26,11 +26,14 @@ import pytest
 
 from scripts.helpers.common.pytest_runner import (
     PYTEST_IGNORE_ADDOPTS,
+    _cgroup_cpu_limit,
     _parse_collect_only_node_ids,
     _parse_not_found_node_ids,
     _parse_plugin_node_ids,
     _read_cpu_max,
+    _read_cpu_quota_files,
     _run_collect_only,
+    _whole_cpus,
     build_pytest_cmd,
     collect_all_test_node_ids,
     collect_test_node_ids,
@@ -97,6 +100,26 @@ def test_read_cpu_max_unlimited_and_quota(tmp_path: Path) -> None:
     quota = tmp_path / "quota"
     quota.write_text("3200000 100000\n", encoding="utf-8")
     assert _read_cpu_max(quota) == 32
+
+
+def test_cgroup_cpu_limit_returns_v2_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scripts.helpers.common.pytest_runner._read_cpu_max", lambda _path: 16)
+    assert _cgroup_cpu_limit() == 16
+
+
+def test_read_cpu_quota_files_missing_unlimited_and_invalid(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    assert _read_cpu_quota_files(missing, missing) is None
+    period = tmp_path / "period"
+    period.write_text("100000\n", encoding="utf-8")
+    unlimited = tmp_path / "unlimited"
+    unlimited.write_text("-1\n", encoding="utf-8")
+    assert _read_cpu_quota_files(unlimited, period) is None
+    invalid = tmp_path / "invalid"
+    invalid.write_text("nope\n", encoding="utf-8")
+    assert _read_cpu_quota_files(invalid, period) is None
+    assert _whole_cpus("0", "100000") is None
+    assert _whole_cpus("100000", "0") is None
 
 
 # ---------------------------------------------------------------------------
