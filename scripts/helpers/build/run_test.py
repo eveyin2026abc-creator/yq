@@ -29,7 +29,6 @@ from scripts.helpers.build.bootstrap import bootstrap, fail_fast
 from scripts.helpers.build.runtime_env import apply_test_defaults
 from scripts.helpers.build.test_map_fetch import MapFetchError, resolve_test_map_path
 from scripts.helpers.common._logging import setup_logger
-from scripts.helpers.common.pytest_runner import schedulable_cpu_count, xdist_worker_args
 from scripts.helpers.common.subprocess_stream import run_merged_output
 from scripts.helpers.defaults import DEFAULT_BASE_BRANCH, PYTEST_XDIST_ARGS
 
@@ -183,6 +182,10 @@ def _run_ci_gate(options: BuildOptions) -> int:
             "For a GitCode URL set ATOMGIT_TOKEN, or set MSMODELING_TEST_MAP_PATH to a local map.",
             exc,
         )
+        # Imported here so `build.py --version` does not load pytest_runner before
+        # pydantic is installed in the build image.
+        from scripts.helpers.common.pytest_runner import schedulable_cpu_count, xdist_worker_args
+
         return _run_full_suite(options, xdist_args=tuple(xdist_worker_args(schedulable_cpu_count())))
 
     bootstrap("test")
