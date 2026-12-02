@@ -241,6 +241,11 @@
       "commit": "08c66b8b",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261203-0600.log": {
+      "commit": "20bf519f",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
