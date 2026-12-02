@@ -53,9 +53,24 @@
       ],
       "commit": "ce50e895",
       "ci_miss_reason": "",
-      "issue_numbers": [],
-      "issues": [],
-      "loop": "未建 issue"
+      "issue_numbers": [
+        705
+      ],
+      "issues": [
+        {
+          "number": 705,
+          "state": "open",
+          "closed": false,
+          "title": "[Bug] 26.3.0 冒烟 Kimi K2.5 packed batch 收到未声明的 attention_meta",
+          "html_url": "https://gitcode.com/Ascend/msmodeling/issues/705",
+          "assignees": [
+            "Hudingyi"
+          ],
+          "created_at": "2026-12-02 09:27",
+          "error": ""
+        }
+      ],
+      "loop": "未闭环"
     }
   ]
 }

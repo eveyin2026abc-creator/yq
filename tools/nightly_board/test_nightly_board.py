@@ -60,6 +60,16 @@ class NightlyBoardTests(unittest.TestCase):
         self.assertEqual(runs[0]["issue_numbers"], [648])
         self.assertIn("2026-11-13", server.month_payload(2026, 11, runs)["days"])
 
+    def test_log_file_only_serves_a_nightly_log_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name = "nightly-26.3.0-20261202-0600.log"
+            (root / name).write_text("exit", encoding="utf-8")
+            with mock.patch.object(server, "LOG_DIR", root):
+                self.assertEqual(server.log_file(name), root / name)
+                self.assertIsNone(server.log_file("../" + name))
+                self.assertIsNone(server.log_file("other.log"))
+
     def test_log_label_is_the_branch_name(self):
         self.assertEqual(server.LOG_NAME.match("nightly-26.1.0-20261116-0530.log").group("label"), "26.1.0")
         self.assertEqual(server.LOG_NAME.match("nightly-develop-20261116-0530.log").group("label"), "develop")

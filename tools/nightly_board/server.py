@@ -31,6 +31,16 @@ ISSUE_CACHE: dict[int, tuple[float, dict]] = {}
 REPO = "Ascend/msmodeling"
 
 
+def log_file(name: str) -> Path | None:
+    """A nightly log in LOG_DIR. Rejects any other path."""
+    if name != Path(name).name or LOG_NAME.match(name) is None:
+        return None
+    path = LOG_DIR / name
+    if not path.is_file():
+        return None
+    return path
+
+
 def beijing_today() -> str:
     return datetime.now(BEIJING).date().isoformat()
 
@@ -462,6 +472,13 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/open-issues":
             body = json.dumps(open_issues_payload(), ensure_ascii=False).encode()
             self._send(200, body, "application/json; charset=utf-8")
+            return
+        if parsed.path.startswith("/logs/"):
+            target = log_file(parsed.path.removeprefix("/logs/"))
+            if target is None:
+                self._send(404, b"not found", "text/plain; charset=utf-8")
+                return
+            self._send(200, target.read_bytes(), "text/plain; charset=utf-8")
             return
         if parsed.path == "/api/day":
             date = query.get("date", [beijing_today()])[0]

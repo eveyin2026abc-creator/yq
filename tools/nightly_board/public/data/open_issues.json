@@ -9,6 +9,15 @@
         "wzjQAQ"
       ],
       "introduced": "2026-12-01 10:10"
+    },
+    {
+      "number": 705,
+      "title": "[Bug] 26.3.0 冒烟 Kimi K2.5 packed batch 收到未声明的 attention_meta",
+      "html_url": "https://gitcode.com/Ascend/msmodeling/issues/705",
+      "assignees": [
+        "Hudingyi"
+      ],
+      "introduced": "2026-12-02 09:27"
     }
   ],
   "sync_ok": true,

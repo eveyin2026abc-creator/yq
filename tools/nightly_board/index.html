@@ -465,7 +465,7 @@
           <div><span class="badge ${badge}">${exitText(run)}</span> ${escapeHtml(run.branch)} ${run.label === run.branch ? "" : escapeHtml(run.label)}</div>
           <p class="meta">${escapeHtml(run.started)} ${run.commit ? `· ${escapeHtml(run.commit)}` : ""} · passed ${run.passed} / failed ${run.failed} / errors ${run.errors} · pytest ${run.duration_sec}s</p>
           <p class="meta">${coverage}</p>
-          <p class="meta"><code>${escapeHtml(run.log)}</code></p>
+          <p class="meta"><a href="logs/${encodeURIComponent(run.log)}"><code>${escapeHtml(run.log)}</code></a></p>
           ${failures}
           ${ci}
         </article>`;

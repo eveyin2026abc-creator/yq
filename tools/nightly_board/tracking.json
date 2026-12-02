@@ -232,7 +232,9 @@
     },
     "nightly-26.3.0-20261202-0600.log": {
       "commit": "ce50e895",
-      "issues": [],
+      "issues": [
+        705
+      ],
       "ci_miss_reason": ""
     }
   }
