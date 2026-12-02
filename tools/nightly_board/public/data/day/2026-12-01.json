@@ -1,6 +1,6 @@
 {
   "date": "2026-12-01",
-  "today": "2026-12-02",
+  "today": "2026-12-03",
   "runs": [
     {
       "log": "nightly-master-20261201-0400.log",
@@ -44,8 +44,8 @@
       "issues": [
         {
           "number": 703,
-          "state": "open",
-          "closed": false,
+          "state": "closed",
+          "closed": true,
           "title": "[Bug] !1192 强制 ssh_user 后 test_context_cli 两条 Nightly 失败",
           "html_url": "https://gitcode.com/Ascend/msmodeling/issues/703",
           "assignees": [
@@ -55,7 +55,7 @@
           "error": ""
         }
       ],
-      "loop": "未闭环"
+      "loop": "已闭环"
     },
     {
       "log": "nightly-26.3.0-20261201-0600.log",

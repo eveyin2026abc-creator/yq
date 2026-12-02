@@ -236,6 +236,11 @@
         705
       ],
       "ci_miss_reason": ""
+    },
+    "nightly-master-20261203-0400.log": {
+      "commit": "08c66b8b",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
