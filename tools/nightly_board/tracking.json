@@ -256,6 +256,11 @@
       "commit": "39fa330a",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-master-20261205-0400.log": {
+      "commit": "fe1ee2f6",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
