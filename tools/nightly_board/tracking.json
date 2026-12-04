@@ -261,6 +261,11 @@
       "commit": "fe1ee2f6",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261205-0600.log": {
+      "commit": "cdf526a7",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
