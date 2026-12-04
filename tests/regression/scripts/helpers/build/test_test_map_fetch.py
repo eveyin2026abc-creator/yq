@@ -180,7 +180,7 @@ def test_resolve_reuses_valid_branch_cache(
 
 
 def test_download_http_error_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ATOMGIT_TOKEN", "test-token")
+    monkeypatch.setenv("MSMODELING_TOKEN", "test-token")
 
     def fake_fetch(request: object) -> object:
         assert getattr(request, "get_header")("Authorization") == "Bearer test-token"
@@ -193,7 +193,7 @@ def test_download_http_error_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_download_custom_host_omits_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ATOMGIT_TOKEN", raising=False)
+    monkeypatch.delenv("MSMODELING_TOKEN", raising=False)
     monkeypatch.setenv(
         "MSMODELING_TEST_MAP_URL_TEMPLATE",
         "https://artifacts.example.com/test-map/{branch}.json",
@@ -281,13 +281,14 @@ def test_download_refuses_without_token(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.delenv("ATOMGIT_TOKEN", raising=False)
+    monkeypatch.delenv("MSMODELING_TOKEN", raising=False)
+    monkeypatch.setenv("ATOMGIT_TOKEN", "personal-token")
 
     def fake_fetch(_request: object) -> object:
-        raise AssertionError("request must not be sent without ATOMGIT_TOKEN")
+        raise AssertionError("request must not be sent without MSMODELING_TOKEN")
 
     monkeypatch.setattr("scripts.helpers.build.test_map_fetch._fetch", fake_fetch)
-    with caplog.at_level("INFO"), pytest.raises(MapFetchError, match="ATOMGIT_TOKEN is unset"):
+    with caplog.at_level("INFO"), pytest.raises(MapFetchError, match="MSMODELING_TOKEN is unset"):
         download_test_map(base_branch="master", dest=tmp_path / "test_map.json")
     assert "Bearer" not in caplog.text
 
@@ -300,7 +301,7 @@ def test_download_wraps_invalid_url_template(tmp_path: Path, monkeypatch: pytest
 
 
 def test_download_rejects_non_object_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ATOMGIT_TOKEN", "test-token")
+    monkeypatch.setenv("MSMODELING_TOKEN", "test-token")
 
     class _Resp:
         def read(self) -> bytes:

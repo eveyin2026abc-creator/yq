@@ -179,7 +179,7 @@ def _run_ci_gate(options: BuildOptions) -> int:
     except MapFetchError as exc:
         logger.warning(
             "test_map unavailable (%s); running the full test suite instead of the incremental gate. "
-            "For a GitCode URL set ATOMGIT_TOKEN, or set MSMODELING_TEST_MAP_PATH to a local map.",
+            "For a GitCode URL set MSMODELING_TOKEN, or set MSMODELING_TEST_MAP_PATH to a local map.",
             exc,
         )
         # Imported here so `build.py --version` does not load pytest_runner before

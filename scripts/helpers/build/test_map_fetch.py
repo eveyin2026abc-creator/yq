@@ -34,7 +34,7 @@ logger: Final = logging.getLogger("build.test_map")
 # The map is one JSON file; hanging forever is worse than failing the gate.
 _DOWNLOAD_TIMEOUT_SECONDS: Final = 30
 # Fixed identity boundary. The download allowlist may add other hosts, but
-# ATOMGIT_TOKEN is sent only to gitcode.com and its subdomains (for example
+# MSMODELING_TOKEN is sent only to gitcode.com and its subdomains (for example
 # api.gitcode.com and raw.gitcode.com). Adding a host to
 # MSMODELING_TEST_MAP_ALLOWED_HOSTS does not by itself attach the token.
 
@@ -140,7 +140,7 @@ def download_test_map(*, base_branch: str, dest: Path) -> None:
 
 
 class _TokenBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Drop ATOMGIT_TOKEN when a redirect leaves the GitCode hosts."""
+    """Drop MSMODELING_TOKEN when a redirect leaves the GitCode hosts."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -164,14 +164,14 @@ def _fetch(request: urllib.request.Request):
 
 
 def _authorization_header() -> str:
-    """Return ``Bearer <ATOMGIT_TOKEN>``.
+    """Return ``Bearer <MSMODELING_TOKEN>``.
 
     The token stays in the process environment and the request header. It is
     not written to the URL, logs, or the raised error text.
     """
-    token = os.environ.get("ATOMGIT_TOKEN", "").strip()
+    token = os.environ.get("MSMODELING_TOKEN", "").strip()
     if not token:
-        raise MapFetchError("ATOMGIT_TOKEN is unset; refusing to download test_map without authorization")
+        raise MapFetchError("MSMODELING_TOKEN is unset; refusing to download test_map without authorization")
     return f"Bearer {token}"
 
 
