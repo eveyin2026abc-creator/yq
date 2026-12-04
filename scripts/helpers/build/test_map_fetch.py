@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,10 +32,9 @@ logger: Final = logging.getLogger("build.test_map")
 
 # The map is one JSON file; hanging forever is worse than failing the gate.
 _DOWNLOAD_TIMEOUT_SECONDS: Final = 30
-# Fixed identity boundary. The download allowlist may add other hosts, but
-# ATOMGIT_TOKEN is sent only to gitcode.com and its subdomains (for example
-# api.gitcode.com and raw.gitcode.com). Adding a host to
-# MSMODELING_TEST_MAP_ALLOWED_HOSTS does not by itself attach the token.
+# Downloads are anonymous. ATOMGIT_TOKEN and MSMODELING_TOKEN are not read
+# and are not attached, including for gitcode.com. A redirect still drops an
+# Authorization header when it leaves GitCode hosts.
 
 
 class MapFetchError(Exception):
@@ -109,14 +107,11 @@ def download_test_map(*, base_branch: str, dest: Path) -> None:
         url = build_test_map_url(base_branch)
     except ValueError as exc:
         raise MapFetchError(f"invalid test_map download URL for branch {base_branch!r}: {exc}") from exc
-    headers: dict[str, str] = {}
-    if _receives_gitcode_token(url):
-        headers["Authorization"] = _authorization_header()
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".tmp")
     logger.info("Downloading test_map from %s → %s", url, dest)
     try:
-        request = urllib.request.Request(url, headers=headers)
+        request = urllib.request.Request(url)
         with _fetch(request) as response:
             body = response.read()
         _validate_test_map_bytes(body, source=url)
@@ -140,7 +135,7 @@ def download_test_map(*, base_branch: str, dest: Path) -> None:
 
 
 class _TokenBoundRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Drop ATOMGIT_TOKEN when a redirect leaves the GitCode hosts."""
+    """Drop Authorization when a redirect leaves the GitCode hosts."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -161,18 +156,6 @@ def _receives_gitcode_token(url: str) -> bool:
 def _fetch(request: urllib.request.Request):
     opener = urllib.request.build_opener(_TokenBoundRedirectHandler)
     return opener.open(request, timeout=_DOWNLOAD_TIMEOUT_SECONDS)
-
-
-def _authorization_header() -> str:
-    """Return ``Bearer <ATOMGIT_TOKEN>``.
-
-    The token stays in the process environment and the request header. It is
-    not written to the URL, logs, or the raised error text.
-    """
-    token = os.environ.get("ATOMGIT_TOKEN", "").strip()
-    if not token:
-        raise MapFetchError("ATOMGIT_TOKEN is unset; refusing to download test_map without authorization")
-    return f"Bearer {token}"
 
 
 def _validate_test_map_bytes(body: bytes, *, source: str) -> None:

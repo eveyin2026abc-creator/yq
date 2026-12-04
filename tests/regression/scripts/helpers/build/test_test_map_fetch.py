@@ -180,11 +180,13 @@ def test_resolve_reuses_valid_branch_cache(
 
 
 def test_download_http_error_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ATOMGIT_TOKEN", "test-token")
+    monkeypatch.setenv("ATOMGIT_TOKEN", "personal-token")
+    monkeypatch.setenv("MSMODELING_TOKEN", "project-token")
 
     def fake_fetch(request: object) -> object:
-        assert getattr(request, "get_header")("Authorization") == "Bearer test-token"
-        assert "test-token" not in getattr(request, "full_url")
+        assert getattr(request, "get_header")("Authorization") is None
+        assert "personal-token" not in getattr(request, "full_url")
+        assert "project-token" not in getattr(request, "full_url")
         raise HTTPError(getattr(request, "full_url"), 404, "Not Found", hdrs=None, fp=None)  # type: ignore[arg-type]
 
     monkeypatch.setattr("scripts.helpers.build.test_map_fetch._fetch", fake_fetch)
@@ -193,7 +195,7 @@ def test_download_http_error_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_download_custom_host_omits_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ATOMGIT_TOKEN", raising=False)
+    monkeypatch.setenv("ATOMGIT_TOKEN", "personal-token")
     monkeypatch.setenv(
         "MSMODELING_TEST_MAP_URL_TEMPLATE",
         "https://artifacts.example.com/test-map/{branch}.json",
@@ -276,19 +278,24 @@ def test_fetch_opens_with_token_bound_handler(monkeypatch: pytest.MonkeyPatch) -
     assert handlers == (_TokenBoundRedirectHandler,)
 
 
-def test_download_refuses_without_token(
+def test_download_is_anonymous_when_tokens_are_unset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.delenv("ATOMGIT_TOKEN", raising=False)
+    monkeypatch.delenv("MSMODELING_TOKEN", raising=False)
+    seen: list[object] = []
 
-    def fake_fetch(_request: object) -> object:
-        raise AssertionError("request must not be sent without ATOMGIT_TOKEN")
+    def fake_fetch(request: object) -> object:
+        seen.append(request)
+        assert getattr(request, "get_header")("Authorization") is None
+        raise HTTPError(getattr(request, "full_url"), 404, "Not Found", hdrs=None, fp=None)  # type: ignore[arg-type]
 
     monkeypatch.setattr("scripts.helpers.build.test_map_fetch._fetch", fake_fetch)
-    with caplog.at_level("INFO"), pytest.raises(MapFetchError, match="ATOMGIT_TOKEN is unset"):
+    with caplog.at_level("INFO"), pytest.raises(MapFetchError, match="HTTP 404"):
         download_test_map(base_branch="master", dest=tmp_path / "test_map.json")
+    assert seen
     assert "Bearer" not in caplog.text
 
 
@@ -300,7 +307,7 @@ def test_download_wraps_invalid_url_template(tmp_path: Path, monkeypatch: pytest
 
 
 def test_download_rejects_non_object_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ATOMGIT_TOKEN", "test-token")
+    monkeypatch.setenv("ATOMGIT_TOKEN", "personal-token")
 
     class _Resp:
         def read(self) -> bytes:

@@ -319,7 +319,9 @@ def test_run_test_download_failure_runs_full_suite(
         assert run_test(build_options(is_test=True, suite=BuildSuite.CI_GATE)) == 0
     assert full_calls == [(BuildSuite.CI_GATE, ("-n", "32", "--dist", "worksteal"))]
     assert "running the full test suite" in caplog.text
-    assert "ATOMGIT_TOKEN" in caplog.text
+    assert "ATOMGIT_TOKEN" not in caplog.text
+    assert "MSMODELING_TOKEN" not in caplog.text
+    assert "MSMODELING_TEST_MAP_PATH" in caplog.text
     assert "HTTP 404" in caplog.text
 
 
