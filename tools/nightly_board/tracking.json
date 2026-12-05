@@ -271,6 +271,11 @@
       "commit": "deec7eab",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261206-0600.log": {
+      "commit": "cdf526a7",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
