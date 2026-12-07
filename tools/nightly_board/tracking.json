@@ -291,6 +291,11 @@
       "commit": "78391370",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261208-0600.log": {
+      "commit": "0e8ce051",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
