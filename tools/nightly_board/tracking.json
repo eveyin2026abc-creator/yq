@@ -286,6 +286,11 @@
       "commit": "cdf526a7",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-master-20261208-0400.log": {
+      "commit": "78391370",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
