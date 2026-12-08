@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-09",
+  "today": "2026-12-09",
+  "runs": [
+    {
+      "log": "nightly-master-20261209-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-09",
+      "started": "2026-12-09 04:00",
+      "exit_code": 0,
+      "passed": 12904,
+      "failed": 0,
+      "errors": 0,
+      "duration_sec": 3479,
+      "coverage": {
+        "gate": "passed",
+        "line": 86.0,
+        "branch": 77.4
+      },
+      "failures": [],
+      "commit": "111f8f68",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
+    }
+  ]
+}
