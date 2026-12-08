@@ -301,6 +301,11 @@
       "commit": "111f8f68",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261209-0600.log": {
+      "commit": "0e8ce051",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
