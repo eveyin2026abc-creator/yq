@@ -163,9 +163,14 @@
           "branch": "master",
           "status": "fail",
           "failed": 6
+        },
+        {
+          "branch": "26.3.0",
+          "status": "pass",
+          "failed": 0
         }
       ],
-      "runs": 1,
+      "runs": 2,
       "failed": 6
     }
   }
