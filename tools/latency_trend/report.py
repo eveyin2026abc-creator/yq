@@ -204,6 +204,7 @@ class LatencyReport:
 
     def top_operators(self) -> list[str]:
         unify_matmul_curves(self.points)
+        unify_grouped_list_shapes(self.points)
         return select_top_operators(self.points, self.top_k)
 
 
@@ -238,12 +239,39 @@ def select_top_operators(points: Sequence[SweepPoint], top_k: int) -> list[str]:
     ]
 
 
+def _tensor_list_label(values: Sequence[Any]) -> Optional[str]:
+    """Summarize a list of expert tensors without listing every token count."""
+    tensors = [item for item in values if isinstance(item, torch.Tensor)]
+    if not tensors:
+        return None
+    shapes = [tuple(int(dim) for dim in tensor.shape) for tensor in tensors]
+    rank = len(shapes[0])
+    if rank == 0 or any(len(shape) != rank for shape in shapes):
+        counts: dict[tuple[int, ...], int] = {}
+        for shape in shapes:
+            counts[shape] = counts.get(shape, 0) + 1
+        return ", ".join(f"{count}x{list(shape)}" for shape, count in counts.items())
+    groups: dict[tuple[int, ...], list[int]] = {}
+    for shape in shapes:
+        groups.setdefault(shape[1:], []).append(shape[0])
+    parts = []
+    for tail, leads in groups.items():
+        lead = str(leads[0]) if len(set(leads)) == 1 else "tokens"
+        dims = [lead, *(str(dim) for dim in tail)]
+        parts.append(f"{len(leads)}x[{', '.join(dims)}]")
+    return ", ".join(parts)
+
+
 def input_shapes_label(op_info: Any) -> str:
     """Tensor shapes in the same text as Runtime.table_averages(group_by_input_shapes=True)."""
     shapes = []
     for arg in getattr(op_info, "args", ()) or ():
         if isinstance(arg, torch.Tensor):
             shapes.append(str(list(arg.shape)))
+        elif isinstance(arg, (list, tuple)):
+            label = _tensor_list_label(arg)
+            if label:
+                shapes.append(label)
     return ", ".join(shapes)
 
 
@@ -415,6 +443,99 @@ def unify_matmul_curves(points: Sequence[SweepPoint]) -> None:
         point.operators = tuple(sorted(ordered, key=lambda item: (-item.total_s, item.name)))
 
 
+def _grouped_pieces(input_shapes: str) -> Optional[list[str]]:
+    if "x[" not in input_shapes:
+        return None
+    pieces = []
+    for piece in input_shapes.split("], "):
+        if not piece.endswith("]"):
+            piece += "]"
+        if "x[" not in piece:
+            return None
+        pieces.append(piece)
+    return pieces
+
+
+def _parse_grouped_piece(piece: str) -> Optional[tuple[str, list[str]]]:
+    count, marker, rest = piece.partition("x[")
+    if not count.isdigit() or marker != "x[" or not rest.endswith("]"):
+        return None
+    dims = [item.strip() for item in rest[:-1].split(",") if item.strip()]
+    if not dims:
+        return None
+    return count, dims
+
+
+def _grouped_series_key(op_name: str, parsed: list[tuple[str, list[str]]]) -> tuple:
+    _count, first_dims = parsed[0]
+    rest = tuple(tuple(dims) for _count, dims in parsed[1:])
+    return (op_name, tuple(first_dims[1:]), rest)
+
+
+def _same_or(values: list[str], fallback: str) -> str:
+    return values[0] if len(set(values)) == 1 else fallback
+
+
+def unify_grouped_list_shapes(points: Sequence[SweepPoint]) -> None:
+    """One curve per weight. List length and the token count may follow the batch."""
+    grouped: dict[tuple, list[tuple[SweepPoint, OperatorSample]]] = {}
+    parsed_by_id: dict[int, list[tuple[str, list[str]]]] = {}
+    for point in points:
+        for sample in point.operators:
+            pieces = _grouped_pieces(sample.input_shapes)
+            if not pieces:
+                continue
+            parsed = [_parse_grouped_piece(piece) for piece in pieces]
+            if any(part is None for part in parsed):
+                continue
+            op_name = sample.op_name or sample.name.split(" ", 1)[0]
+            key = _grouped_series_key(op_name, parsed)
+            grouped.setdefault(key, []).append((point, sample))
+            parsed_by_id[id(sample)] = parsed
+    if not grouped:
+        return
+    labels: dict[tuple, tuple[str, tuple[str, ...]]] = {}
+    for key, rows in grouped.items():
+        parsed_rows = [parsed_by_id[id(sample)] for _, sample in rows]
+        lead = _same_or([parsed[0][1][0] for parsed in parsed_rows], "tokens")
+        counts = tuple(
+            _same_or([parsed[index][0] for parsed in parsed_rows], "n") for index in range(len(parsed_rows[0]))
+        )
+        labels[key] = (lead, counts)
+    for point in points:
+        merged: dict[tuple, OperatorSample] = {}
+        order: list[tuple] = []
+        kept: list[OperatorSample] = []
+        for sample in point.operators:
+            parsed = parsed_by_id.get(id(sample))
+            if parsed is None:
+                kept.append(sample)
+                continue
+            op_name = sample.op_name or sample.name.split(" ", 1)[0]
+            _count, first_dims = parsed[0]
+            key = _grouped_series_key(op_name, parsed)
+            lead, counts = labels[key]
+            first = f"{counts[0]}x[{', '.join([lead, *first_dims[1:]])}]"
+            rest = [f"{counts[index]}x[{', '.join(dims)}]" for index, (_count, dims) in enumerate(parsed[1:], start=1)]
+            shapes = ", ".join([first, *rest])
+            name = operator_series_name(op_name, shapes)
+            current = merged.get(key)
+            if current is None:
+                sample.input_shapes = shapes
+                sample.name = name
+                sample.op_name = op_name
+                merged[key] = sample
+                order.append(key)
+                continue
+            calls = current.calls + sample.calls
+            total_s = current.total_s + sample.total_s
+            current.calls = calls
+            current.latency_s = total_s / calls if calls else 0.0
+            current.share = current.share.add(sample.share)
+        ordered = [*kept, *(merged[key] for key in order)]
+        point.operators = tuple(sorted(ordered, key=lambda item: (-item.total_s, item.name)))
+
+
 def canonical_input_shapes(input_shapes: str, batch_size: int, op_name: str = "") -> str:
     """Mark a leading dimension equal to this batch as B so the same op stays one curve."""
     if not input_shapes or batch_size < 1:
@@ -563,6 +684,9 @@ def render_html(report: LatencyReport, *, download_name: Optional[str] = None) -
         _legend(),
         "</div>",
         "<div class='network-analysis'>",
+        "<p class='chart-intro'><strong>横轴</strong> Batch size <i>·</i> "
+        "<strong>纵轴</strong> 整网执行时间（ms） <i>·</i> "
+        "<strong>红色区域</strong> 显存不足</p>",
         _latency_chart(
             "整网",
             batches,
@@ -579,13 +703,10 @@ def render_html(report: LatencyReport, *, download_name: Optional[str] = None) -
         _network_table(report),
         "</section>",
         f"<section><h2>{html.escape(display_model)} · {html.escape(phase_label)} 关键算子时延趋势</h2>",
-        "<p class='note'>每条曲线代表同一算子、同一输入 shape 的 analytic avg；"
-        "随 batch 变化的维度用 B 表示，其余维度相同才连成一条曲线。"
-        "Attention 的 KV cache 容量和 query_start_loc 随 batch 分配，记为同一 shape。"
-        "Matmul 的 M 等于 batch 或 batch×query 时写成 B 或 B*query，同一块权重连成一条曲线。"
-        "专家分到的 token 数不是 batch 的整数倍时，仍按权重合并，M 记为 tokens。"
-        "优先展示任一 batch 上占整网达到 10% 的算子；不足 10 个时，按 analytic total 补足。"
-        "圆点中的“占整网”为该组 analytic total 与整网调度时间的比值；多流重叠时可超过 100%。</p>",
+        "<ul class='note'>"
+        "<li>横轴是 batch。</li>"
+        "<li>每条线是同一个算子在各个 batch 上的平均耗时。</li>"
+        "</ul>",
         "<div class='section-tools'><p id='point-readout' class='section-readout'>"
         "点击算子曲线圆点，查看 batch、analytic avg、bound 与占整网比例。</p>",
         _legend(),
@@ -595,6 +716,10 @@ def render_html(report: LatencyReport, *, download_name: Optional[str] = None) -
         "<button type='button' class='view-button on' data-view='chart'>曲线</button>"
         "<button type='button' class='view-button' data-view='table'>表格</button></span></div>",
         "<div class='op-analysis' id='op-chart-view'>",
+        "<p class='chart-intro'><strong>横轴</strong> Batch size <i>·</i> "
+        "<strong>纵轴</strong> 算子 analytic avg（ms） <i>·</i> "
+        "<strong>曲线</strong> 同一算子和输入 shape <i>·</i> "
+        "<strong>圆点</strong> 点击查看详情</p>",
         _top_trend_chart(report),
         _operator_tags(report, top),
         "</div>",
@@ -888,14 +1013,17 @@ def _operator_detail_panels(
     return "".join(panels)
 
 
+def _operator_base(name: str) -> str:
+    """Leaf name without the overload suffix. ``default`` is not an operator."""
+    parts = name.split(" ", 1)[0].split(".")
+    if parts and parts[-1] in {"default", "Tensor"} and len(parts) > 1:
+        parts.pop()
+    return parts[-1] if parts else name
+
+
 def _operator_labels(names: Sequence[str]) -> dict[str, str]:
     """Ranked, unique labels; full shape stays in details/readout."""
-    bases = []
-    for name in names:
-        parts = name.split(" [", 1)[0].split(".")
-        if parts and parts[-1] in {"default", "Tensor"} and len(parts) > 1:
-            parts.pop()
-        bases.append(parts[-1] if parts else name)
+    bases = [_operator_base(name) for name in names]
     counts: dict[str, int] = {}
     labels: dict[str, str] = {}
     for rank, (name, base) in enumerate(zip(names, bases), start=1):
@@ -1296,10 +1424,11 @@ def _network_table(report: LatencyReport) -> str:
     return (
         "<section class='operator-details network-details'>"
         "<div class='detail-heading'><h3>整网详情</h3>"
-        "<span>调度后的设备执行时间与 BoundAnalyzer 构成</span></div>"
+        "<span>访存、通信、Cube 矩阵计算、Vec 向量计算</span></div>"
         "<div class='network-table-wrap'><table class='detail-table network-result-table'>"
         "<thead><tr><th>batch</th><th>整网时间 ms</th><th>主导 bound</th>"
-        "<th>访存</th><th>通信</th><th>矩阵计算</th><th>通用计算</th>"
+        "<th>访存</th><th>通信</th>"
+        "<th>Cube 矩阵计算</th><th>Vec 向量计算</th>"
         "<th>可用显存 GB</th><th>状态</th><th>bound 变化</th></tr></thead><tbody>"
         + "".join(rows)
         + "</tbody></table></div></section>"
@@ -1322,7 +1451,8 @@ padding:6px 10px;font:13px/1.3 ui-sans-serif,system-ui,sans-serif;cursor:pointer
 button:hover{border-color:#c5cad3}
 h2{font-size:16px;font-weight:650;margin:14px 0 6px}
 h3{font-size:13px;font-weight:650;margin:12px 0 4px;color:#4b5160}
-.meta,.note{color:#6b7280;margin:0}.header-kicker{margin:1px 0 0;color:#6b7280;font-size:12px}
+.meta,.note{color:#6b7280;margin:0}.note{margin:4px 0 0;padding-left:18px}.note li{margin:2px 0}
+.header-kicker{margin:1px 0 0;color:#6b7280;font-size:12px}
 .meta-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.meta-badges span{display:inline-flex;align-items:center;
 padding:3px 8px;border:1px solid #e3e6ec;background:#f7f8fa;border-radius:999px;color:#4b5563;font-size:11px}
 .command{margin-top:14px;padding-top:12px;border-top:1px solid #eef0f4}
@@ -1346,6 +1476,8 @@ font:12px/1.4 ui-sans-serif,system-ui,sans-serif;padding-top:.3rem}
 .view-switch .view-button{border-radius:0;margin-left:-1px}.view-switch .view-button:first-child{border-radius:8px 0 0 8px}
 .view-switch .view-button:last-child{border-radius:0 8px 8px 0}.view-button.on{background:#111827;color:#fff}
 .op-analysis{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:12px;align-items:start}
+.chart-intro{grid-column:1/-1;margin:0;padding:7px 10px;border:1px solid #e1e5eb;border-radius:9px;background:#f8f9fb;color:#626977;font-size:11px}
+.chart-intro strong{color:#374151}.chart-intro i{padding:0 6px;color:#b0b5bf;font-style:normal}
 #op-compare{min-width:0;border:1px solid #e6e8ee;border-radius:12px;padding:8px;background:#fff}
 .operator-filter{border:1px solid #d8dde6;border-radius:12px;background:#f8f9fb;padding:10px;max-height:430px;overflow:auto}
 .filter-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
@@ -1375,6 +1507,7 @@ border-radius:12px!important;overflow:hidden;background:#fff!important}
 padding:6px 8px;background:#f5f6f8;border-radius:6px;overflow-wrap:anywhere;font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .detail-table th,.detail-table td{text-align:right!important;white-space:nowrap}.detail-table th:first-child,.detail-table td:first-child{text-align:left!important}
 .network-table-wrap{padding:0 14px 12px;overflow-x:auto}.network-result-table{margin-top:10px}
+.network-result-table th{white-space:normal;line-height:1.25}
 .network-result-table .status{font-weight:650}.network-result-table .oom-cell{color:#b42318}
 .grid.solo{grid-template-columns:1fr}
 [hidden]{display:none !important}

@@ -86,25 +86,21 @@ def arg_parse(argv=None):
             result = validate_plugin(plugin_path)
             if not result:
                 parser.error(f"--fusion-plugin {plugin_path}: validation failed at {result.layer}: {result.detail}")
-    _normalize_num_queries(args, parser)
+    _normalize_num_queries(args)
     return args
 
 
-def _normalize_num_queries(args, parser) -> None:
+def _normalize_num_queries(args) -> None:
     """Keep ``num_queries`` as one integer and remember a multi-batch sweep."""
     raw = args.num_queries
-    sizes = [int(item) for item in raw] if isinstance(raw, list) else [int(raw)]
+    sizes = list(raw) if isinstance(raw, list) else [raw]
     args.num_query_sweep = sizes
     args.num_queries = sizes[0]
-    if len(sizes) > 1 and not getattr(args, "html_file", None):
-        parser.error("--num-queries has more than one batch; pass --html-file FILE")
-    if getattr(args, "html_port", None) and not getattr(args, "html_file", None):
-        parser.error("--html-port requires --html-file")
 
 
 def _scoped_output_path(path: str | None, batch_size: int, multiple: bool) -> str | None:
     """Keep one output path for a single run, and split files when several batches run."""
-    if path is None or not multiple:
+    if not path or not multiple:
         return path
     from pathlib import Path
 
@@ -127,8 +123,8 @@ def _html_server(directory, host: str, port: int):
 def _serve_html_directory(directory, host: str, port: int, filename: str) -> None:
     """Serve ``directory`` until interrupted. The report URL uses ``filename``."""
     httpd = _html_server(directory, host, port)
-    bound_host, bound_port = httpd.server_address[:2]
-    shown_host = host if host != "0.0.0.0" else bound_host
+    _bound_host, bound_port = httpd.server_address[:2]
+    shown_host = host if host != "0.0.0.0" else "localhost"
     print(f"Serving {directory} at http://{shown_host}:{bound_port}/{filename}")
     try:
         httpd.serve_forever()
@@ -153,6 +149,15 @@ def _export_empirical_metrics(model_runner, path: str | None) -> None:
             collector.collect_from_records(pm.op_records)
             collector.export_hit_miss_report(output_path=Path(path))
             return
+
+
+def _clear_empirical_metrics(model_runner) -> None:
+    """Start each profiling batch with an independent empirical record set."""
+    from tensor_cast.performance_model.empirical import EmpiricalPerformanceModel
+
+    for performance_model in model_runner.perf_models:
+        if isinstance(performance_model, EmpiricalPerformanceModel):
+            performance_model.op_records.clear()
 
 
 def align_decode_query_length(args, logger=None) -> None:
@@ -228,6 +233,15 @@ def main():
     (cli/registry/modules/text_generate.py) via build_argparser(); this
     module only holds the post-parse business logic.
     """
+    # Reuse the established text-generate entry for fixed-strategy comparison.
+    # The normal parser and execution path remain untouched unless a strategy
+    # option is explicitly present.
+    raw_argv = sys.argv[1:]
+    if argv_has_option(raw_argv, "--strategy") or argv_has_option(raw_argv, "--strategy-file"):
+        from tools.latency_trend.cli import main as strategy_report_main
+
+        return strategy_report_main(raw_argv, command_name="text-generate")
+
     args = arg_parse()
     command = format_text_generate_command(sys.argv[1:])
     if getattr(args, "html_file", None):
@@ -295,7 +309,7 @@ def main():
         )
     logger.info("ModelRunner initialization completed: %s", model_runner)
 
-    sweep = [int(size) for size in (getattr(args, "num_query_sweep", None) or [args.num_queries])]
+    sweep = args.num_query_sweep
     html_file = getattr(args, "html_file", None)
     if html_file:
         from tools.latency_trend.cli import write_report
@@ -310,23 +324,29 @@ def main():
 
         def _before_batch(batch_size: int) -> None:
             user_input.chrome_trace = _scoped_output_path(original_trace, batch_size, multiple)
+            _clear_empirical_metrics(model_runner)
 
         def _after_batch(batch_size: int, _metrics) -> None:
             empirical_path = _scoped_output_path(args.export_empirical_metrics_file, batch_size, multiple)
             _export_empirical_metrics(model_runner, empirical_path)
 
         logger.info("Running latency trend for batches %s", " ".join(str(size) for size in sweep))
-        report = sweep_loaded_runner(
-            model_runner,
-            user_input,
-            sweep,
-            show_metrics=True,
-            before_batch=_before_batch,
-            after_batch=_after_batch,
-        )
-        user_input.chrome_trace = original_trace
+        try:
+            report = sweep_loaded_runner(
+                model_runner,
+                user_input,
+                sweep,
+                show_metrics=True,
+                before_batch=_before_batch,
+                after_batch=_after_batch,
+            )
+        finally:
+            user_input.chrome_trace = original_trace
         report.command = command
-        html_path, json_path = write_report(report, html_file)
+        try:
+            html_path, json_path = write_report(report, html_file)
+        except ValueError as exc:
+            build_argparser(_CLI_SPEC).error(str(exc))
         print(f"Wrote {html_path}")
         print(f"Wrote {json_path}")
         print(report_payload(report)["network_summary"])

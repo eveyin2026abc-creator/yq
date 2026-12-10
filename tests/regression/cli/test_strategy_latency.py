@@ -1,0 +1,245 @@
+"""Fixed-strategy TTFT/ITL trend tests."""
+
+import sys
+
+from tools.latency_trend.cli import _batch_sizes_from_args, _format_command, build_parser, strategies_from_args
+from tools.latency_trend.report import BoundShare, LatencyReport, SweepPoint
+from tools.latency_trend.strategy_report import render_strategy_html, strategy_payload
+from tools.latency_trend.sweep import StrategySpec, run_strategy_comparison
+
+
+def test_text_generate_routes_strategy_options_to_comparison(monkeypatch) -> None:
+    from cli.inference import text_generate
+
+    captured = {}
+
+    def fake_main(argv, *, command_name):
+        captured["argv"] = argv
+        captured["command_name"] = command_name
+        return 7
+
+    monkeypatch.setattr("tools.latency_trend.cli.main", fake_main)
+    monkeypatch.setattr(sys, "argv", ["msmodeling", "MODEL", "--strategy", "tp-size=2"])
+    assert text_generate.main() == 7
+    assert captured == {
+        "argv": ["MODEL", "--strategy", "tp-size=2"],
+        "command_name": "text-generate",
+    }
+
+
+def test_strategy_command_is_formatted_by_option_group() -> None:
+    command = _format_command([
+        "msmodeling", "inference", "text-generate", "MODEL",
+        "--num-queries", "1", "8", "--strategy", "tp-size=1",
+        "--html-file", "report.html",
+    ])
+    assert command.startswith("msmodeling inference text-generate MODEL \\\n")
+    assert "  --num-queries 1 8 \\\n  --strategy tp-size=1 \\\n" in command
+
+
+def test_repeated_strategy_arguments_are_explicit_not_enumerated() -> None:
+    args = build_parser().parse_args(
+        [
+            "MODEL",
+            "--strategy", "TP1:tp=1,pp=1,dp=1",
+            "--strategy", "TP2:tp=2,pp=1,dp=1,devices=2",
+        ]
+    )
+    strategies = strategies_from_args(args)
+    assert [item.name for item in strategies] == ["TP1", "TP2"]
+    assert strategies[1].tp_size == 2
+    assert strategies[1].num_devices == 2
+
+
+def test_strategy_name_and_device_count_are_inferred() -> None:
+    args = build_parser().parse_args(
+        ["MODEL", "--strategy", "tp=8", "--strategy", "tp=4,ep=2"]
+    )
+    strategies = strategies_from_args(args)
+    assert strategies[0].name == "TP8"
+    assert strategies[0].num_devices == 8
+    assert strategies[1].name == "TP4-EP2"
+    assert strategies[1].num_devices == 4
+
+
+def test_mtp_strategy_is_named_and_parsed() -> None:
+    args = build_parser().parse_args(["MODEL", "--strategy", "tp=4,mtp=2,accept=1.8"])
+    strategy = strategies_from_args(args)[0]
+    assert strategy.name == "TP4-MTP2"
+    assert strategy.num_mtp_tokens == 2
+    assert strategy.acceptance_length == 1.8
+
+
+def test_original_cli_names_drive_multi_strategy_report() -> None:
+    args = build_parser().parse_args([
+        "MODEL", "--num-queries", "1", "2", "4",
+        "--strategy", "tp-size=4,ep-size=2",
+        "--quantize-linear-action", "DISABLED",
+        "--num-hidden-layers-override", "2",
+        "--ttft-limit", "10000", "--tpot-limit", "50",
+        "--html-file", "report.html",
+    ])
+    assert _batch_sizes_from_args(args) == [1, 2, 4]
+    assert strategies_from_args(args)[0].name == "TP4-EP2"
+    assert args.num_hidden_layers == 2
+    assert args.ttft_sla_ms == 10000
+    assert args.itl_sla_ms == 50
+    assert args.output == "report.html"
+
+
+def test_strategy_comparison_uses_global_batch_and_two_phases(monkeypatch) -> None:
+    calls = []
+
+    def fake_phase_report(**kwargs):
+        calls.append((kwargs["strategy"].name, kwargs["phase"], list(kwargs["batches_per_rank"])))
+        phase = kwargs["phase"]
+        return LatencyReport(
+            model_id="MODEL",
+            device="TEST_DEVICE",
+            phase=phase,
+            query_length=1 if phase == "decode" else 4096,
+            context_length=4096 if phase == "decode" else 0,
+            tp_size=kwargs["strategy"].tp_size,
+            quantize_linear="DISABLED",
+            performance_model="analytic",
+            points=[
+                SweepPoint(
+                    batch_size=batch,
+                    latency_s=batch * (0.002 if phase == "decode" else 0.010),
+                    classified=BoundShare(memory_s=1),
+                    components=BoundShare(memory_s=1),
+                    memory_available_gb=10.0,
+                )
+                for batch in kwargs["batches_per_rank"]
+            ],
+        )
+
+    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    report = run_strategy_comparison(
+        model_id="MODEL",
+        batch_sizes=[1, 2, 4],
+        input_length=4096,
+        strategies=[StrategySpec("DP2", num_devices=2, dp_size=2)],
+    )
+    assert calls == [("DP2", "prefill", [1, 2]), ("DP2", "decode", [1, 2])]
+    by_batch = {point.batch_size: point for point in report.points}
+    assert by_batch[1].batch_per_dp_rank is None
+    assert "not divisible" in by_batch[1].error
+    assert by_batch[2].ttft_s == 0.010
+    assert by_batch[2].itl_s == 0.002
+    assert by_batch[4].batch_per_dp_rank == 2
+
+
+def test_mtp_itl_folds_full_decode_step_by_average_tokens(monkeypatch) -> None:
+    def fake_phase_report(**kwargs):
+        phase = kwargs["phase"]
+        return LatencyReport(
+            model_id="MODEL", device="TEST_DEVICE", phase=phase,
+            query_length=3 if phase == "decode" else 4096, context_length=4096,
+            tp_size=4, quantize_linear="DISABLED", performance_model="analytic",
+            points=[SweepPoint(batch_size=1, latency_s=0.030,
+                               classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))],
+        )
+
+    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    report = run_strategy_comparison(
+        model_id="MODEL", batch_sizes=[1], input_length=4096,
+        strategies=[StrategySpec("TP4-MTP2", num_devices=4, tp_size=4, num_mtp_tokens=2, acceptance_length=1.5)],
+    )
+    point = report.points[0]
+    assert point.decode_step_s == 0.030
+    assert point.average_tokens_per_step == 2.5
+    assert point.itl_s == 0.012
+    page = render_strategy_html(report)
+    assert "Decode step ms" in page
+    assert "Token/step" in page
+
+
+def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> None:
+    def fake_phase_report(**kwargs):
+        phase = kwargs["phase"]
+        return LatencyReport(
+            model_id="MODEL", device="TEST_DEVICE", phase=phase,
+            query_length=1, context_length=4096, tp_size=1,
+            quantize_linear="DISABLED", performance_model="analytic",
+            points=[
+                SweepPoint(batch_size=batch, latency_s=0.001 * batch,
+                           classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))
+                for batch in kwargs["batches_per_rank"]
+            ],
+        )
+
+    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    report = run_strategy_comparison(
+        model_id="MODEL", batch_sizes=[1, 2], input_length=4096,
+        strategies=[StrategySpec("TP1"), StrategySpec("TP2", num_devices=2, tp_size=2)],
+        command="msmodeling inference latency-trend MODEL --strategy tp=1",
+    )
+    page = render_strategy_html(report)
+    payload = strategy_payload(report)
+    assert "Batch size – TTFT" in page
+    assert "Batch size – ITL" in page
+    assert "ITL · Decode/MTP" in page
+    assert page.count("<svg") == 2
+    assert "data-strategy='TP1'" in page
+    assert "data-strategy='TP2'" in page
+    assert payload["batch_scope"] == "global"
+    assert payload["points"][0]["ttft_ms"] == 1.0
+    assert "id='copy-command'" in page
+    assert "--strategy tp=1" in page
+    assert payload["command"].startswith("msmodeling inference latency-trend")
+    assert "text-generate" in page
+    assert '"PingFang SC"' in page
+    assert "Token/step" not in page
+    assert "Decode step ms" not in page
+    assert "Global Batch ÷ DP" in page
+    assert "Prefill 阶段从请求开始到首个 Token" in page
+
+
+def test_strategy_report_marks_sla_timeout_region(monkeypatch) -> None:
+    def fake_phase_report(**kwargs):
+        phase = kwargs["phase"]
+        latency = 0.080 if phase == "decode" else 12.0
+        return LatencyReport(
+            model_id="MODEL", device="TEST_DEVICE", phase=phase,
+            query_length=1, context_length=4096, tp_size=1,
+            quantize_linear="DISABLED", performance_model="analytic",
+            points=[SweepPoint(batch_size=1, latency_s=latency,
+                               classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))],
+        )
+
+    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    report = run_strategy_comparison(
+        model_id="MODEL", batch_sizes=[1], input_length=4096,
+        strategies=[StrategySpec("TP1")], ttft_sla_ms=10000, itl_sla_ms=50,
+    )
+    page = render_strategy_html(report)
+    assert page.count("class='sla-timeout-region'") == 2
+    assert "SLA 10000 ms" in page
+    assert "SLA 50 ms" in page
+    assert "TTFT 超时" in page
+    assert "ITL 超时" in page
+
+
+def test_metrics_can_select_prefill_or_decode_only(monkeypatch) -> None:
+    calls = []
+
+    def fake_phase_report(**kwargs):
+        calls.append(kwargs["phase"])
+        return LatencyReport(
+            model_id="MODEL", device="TEST_DEVICE", phase=kwargs["phase"], query_length=1,
+            context_length=4096, tp_size=1, quantize_linear="DISABLED", performance_model="analytic",
+            points=[SweepPoint(batch_size=1, latency_s=0.01,
+                               classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))],
+        )
+
+    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    report = run_strategy_comparison(
+        model_id="MODEL", batch_sizes=[1], input_length=4096,
+        strategies=[StrategySpec("TP1")], metrics=["ttft"],
+    )
+    page = render_strategy_html(report)
+    assert calls == ["prefill"]
+    assert page.count("<svg") == 1
+    assert "Batch size – TTFT" in page
+    assert "Batch size – ITL" not in page

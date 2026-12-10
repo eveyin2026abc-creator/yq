@@ -25,7 +25,7 @@ from tensor_cast.performance_model.bound_analyzer import COMPUTE_BOUND_MMA, MEMO
 
 from cli.main import main
 from tests.helpers.cli_runner import run_cli_main
-from tools.latency_trend.cli import config_from_args, build_parser
+from tools.latency_trend.cli import build_parser, config_from_args, write_report
 from tools.latency_trend.report import (
     BoundShare,
     LatencyReport,
@@ -33,7 +33,7 @@ from tools.latency_trend.report import (
     SweepPoint,
     render_html,
 )
-from tools.latency_trend.sweep import point_from_runtime
+from tools.latency_trend.sweep import point_from_runtime, sweep_loaded_runner
 
 
 def _sample(name: str, latency_s: float, memory_s: float, mma_s: float) -> OperatorSample:
@@ -171,7 +171,8 @@ def test_html_marks_the_bound_change_and_top_operators() -> None:
     assert "id='command-text'" in page_with_command
     assert "--num-queries 1 2 4 8" in page_with_command
     assert page.count("<polyline") >= 2
-    assert "占整网达到 10%" in page
+    assert "<strong>横轴</strong> Batch size" in page
+    assert "<strong>纵轴</strong> 算子 analytic avg（ms）" in page
     assert "aten.mm" in page
     assert "memory →" not in page or "访存 memory → 计算 compute" in page
     assert "Qwen/Qwen3-0.6B" in page
@@ -417,9 +418,9 @@ def test_latency_trend_help_lists_batch_sweep() -> None:
     result = run_cli_main(main, ["inference", "latency-trend", "--help"], prog="msmodeling")
 
     assert result.returncode == 0
-    assert "--batch-sizes" in result.stdout
+    assert "--num-queries" in result.stdout
     assert "--phase" in result.stdout
-    assert "--output" in result.stdout
+    assert "--html-file" in result.stdout
 
 
 def test_text_generate_command_groups_each_flag() -> None:
@@ -466,8 +467,32 @@ def test_output_paths_stay_unchanged_for_one_batch() -> None:
 
     assert _scoped_output_path("trace.json", 4, False) == "trace.json"
     assert _scoped_output_path(None, 4, True) is None
+    assert _scoped_output_path("", 4, True) == ""
     assert _scoped_output_path("trace.json", 4, True) == "trace.batch4.json"
     assert _scoped_output_path("dir/metrics.json", 32, True) == "dir/metrics.batch32.json"
+
+
+def test_report_output_requires_html_suffix(tmp_path) -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="must end with .html"):
+        write_report(_report(), str(tmp_path / "report.json"))
+    assert not (tmp_path / "report.json").exists()
+
+
+def test_sweep_propagates_failures_without_mutating_input() -> None:
+    import pytest
+
+    class FailingRunner:
+        request_info_default = None
+
+        def run_inference(self, **_kwargs):
+            raise RuntimeError("operator failed")
+
+    user_input = SimpleNamespace(num_queries=3, chrome_trace=None, get_request_info=lambda: object())
+    with pytest.raises(RuntimeError, match="operator failed"):
+        sweep_loaded_runner(FailingRunner(), user_input, [1, 8])
+    assert user_input.num_queries == 3
 
 
 def test_text_generate_one_num_queries_stays_a_single_batch() -> None:

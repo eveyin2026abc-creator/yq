@@ -29,7 +29,7 @@ from cli.registry.datatypes import ModuleSpec, Param, ValidatorRef
 # LLM Options (6 params)
 NUM_QUERIES = Param(
     name="num-queries",
-    data_type="integer",
+    data_type="integer[]",
     nargs="+",
     required=True,
     min=1,
@@ -580,6 +580,7 @@ SPEC = ModuleSpec(
         EXPORT_EMPIRICAL_METRICS,
     ],
     validators=[
+        ValidatorRef(name="textGenerateBatchReport", fn=V.text_generate_batch_report),
         ValidatorRef(name="linearQuantMma", fn=V.linear_quant_mma),
         ValidatorRef(name="prefillDecodeMutex", fn=V.prefill_decode_mutex, wants_provided=True),
         ValidatorRef(name="productEqNumDevices", fn=V.product_eq_num_devices),

@@ -18,9 +18,10 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 from tools.latency_trend.report import BoundShare, LatencyReport, SweepPoint, aggregate_operators
 
@@ -40,6 +41,75 @@ class SweepConfig:
     performance_model: str = "analytic"
     top_k: int = 10
     num_hidden_layers: int = 0
+
+
+@dataclass(frozen=True)
+class StrategySpec:
+    """One explicitly requested parallel strategy; no search or enumeration."""
+
+    name: str
+    num_devices: int = 1
+    tp_size: int = 1
+    pp_size: int = 1
+    dp_size: int = 1
+    ep_size: int = 1
+    dcp_size: int = 1
+    num_mtp_tokens: int = 0
+    acceptance_length: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        values = (self.num_devices, self.tp_size, self.pp_size, self.dp_size, self.ep_size, self.dcp_size)
+        if not self.name.strip():
+            raise ValueError("strategy name must not be empty")
+        if any(value < 1 for value in values):
+            raise ValueError("strategy sizes must be positive integers")
+        expected_devices = self.tp_size * self.pp_size * self.dp_size
+        if self.num_devices != expected_devices:
+            raise ValueError(
+                f"num_devices must equal TP*PP*DP ({expected_devices}), got {self.num_devices}"
+            )
+        if self.num_devices % self.ep_size != 0:
+            raise ValueError("ep_size must divide num_devices")
+        if self.tp_size % self.dcp_size != 0:
+            raise ValueError("dcp_size must divide tp_size")
+        if self.num_mtp_tokens < 0:
+            raise ValueError("num_mtp_tokens must be non-negative")
+        if self.acceptance_length is not None and self.acceptance_length < 0:
+            raise ValueError("acceptance_length must be non-negative")
+        if self.num_mtp_tokens == 0 and self.acceptance_length is not None:
+            raise ValueError("acceptance_length requires num_mtp_tokens")
+
+
+@dataclass
+class StrategyLatencyPoint:
+    strategy_name: str
+    batch_size: int
+    batch_per_dp_rank: Optional[int]
+    ttft_s: Optional[float] = None
+    itl_s: Optional[float] = None
+    decode_step_s: Optional[float] = None
+    average_tokens_per_step: float = 1.0
+    prefill_memory_available_gb: Optional[float] = None
+    decode_memory_available_gb: Optional[float] = None
+    prefill_oom: bool = False
+    decode_oom: bool = False
+    error: Optional[str] = None
+
+
+@dataclass
+class StrategyLatencyReport:
+    model_id: str
+    device: str
+    input_length: int
+    batch_sizes: Sequence[int]
+    strategies: Sequence[StrategySpec]
+    points: Sequence[StrategyLatencyPoint]
+    performance_model: str = "analytic"
+    quantize_linear: str = "DISABLED"
+    ttft_sla_ms: Optional[float] = None
+    itl_sla_ms: Optional[float] = None
+    command: str = ""
+    metrics: Sequence[str] = ("ttft", "itl")
 
 
 def _classified_share(breakdowns: dict[str, dict[str, float]], model_name: str) -> BoundShare:
@@ -95,6 +165,8 @@ def sweep_loaded_runner(
     """Resimulate ``batch_sizes`` on a runner already built by text-generate."""
     from tensor_cast.core.input_generator import generate_inputs
 
+    original_user_input = user_input
+    user_input = copy.copy(user_input)
     sizes = [int(size) for size in batch_sizes]
     if not sizes or any(size < 1 for size in sizes):
         raise ValueError("batch_sizes must be positive integers")
@@ -105,6 +177,7 @@ def sweep_loaded_runner(
         user_input.num_queries = batch_size
         if before_batch is not None:
             before_batch(batch_size)
+            user_input.chrome_trace = getattr(original_user_input, "chrome_trace", None)
         runner.request_info_default = [user_input.get_request_info()]
         captured: dict[str, Any] = {}
 
@@ -112,20 +185,7 @@ def sweep_loaded_runner(
             captured["runtime"] = runtime
 
         logger.info("Simulating batch_size=%s", batch_size)
-        try:
-            metrics = runner.run_inference(generate_inputs_func=generate_inputs, runtime_observer=_observe)
-        except Exception as exc:
-            logger.warning("batch %s failed: %s", batch_size, exc)
-            points.append(
-                SweepPoint(
-                    batch_size=batch_size,
-                    latency_s=None,
-                    classified=BoundShare(),
-                    components=BoundShare(),
-                    oom=True,
-                )
-            )
-            break
+        metrics = runner.run_inference(generate_inputs_func=generate_inputs, runtime_observer=_observe)
         if show_metrics:
             metrics.print_info()
         if after_batch is not None:
@@ -202,3 +262,158 @@ def run_sweep(config: SweepConfig) -> LatencyReport:
     logger.info("Building %s once for %d batch sizes", user_input.model_id, len(batch_sizes))
     runner = ModelRunner(user_input)
     return sweep_loaded_runner(runner, user_input, batch_sizes, top_k=config.top_k)
+
+
+def _strategy_phase_report(
+    *,
+    model_id: str,
+    device: str,
+    input_length: int,
+    batches_per_rank: Sequence[int],
+    strategy: StrategySpec,
+    phase: str,
+    quantize_linear: str,
+    performance_model: str,
+    num_hidden_layers: int,
+) -> LatencyReport:
+    """Run one fixed strategy for one phase across the supplied per-rank batches."""
+    import tensor_cast.device_profiles  # noqa: F401
+    from tensor_cast.core.model_runner import ModelRunner
+    from tensor_cast.core.quantization.datatypes import QuantizeLinearAction
+    from tensor_cast.core.user_config import UserInputConfig
+
+    user_input = UserInputConfig(
+        device=device,
+        model_id=model_id,
+        num_queries=int(batches_per_rank[0]),
+        query_len=(strategy.num_mtp_tokens + 1) if phase == "decode" and strategy.num_mtp_tokens else (1 if phase == "decode" else input_length),
+        context_length=input_length if phase == "decode" else 0,
+        decode=phase == "decode",
+        num_mtp_tokens=strategy.num_mtp_tokens if phase == "decode" else 0,
+        speculative_method="mtp" if phase == "decode" and strategy.num_mtp_tokens else None,
+        num_speculative_tokens=strategy.num_mtp_tokens if phase == "decode" else 0,
+        num_speculative_tokens_explicit=bool(phase == "decode" and strategy.num_mtp_tokens),
+        acceptance_length=(5.0 if strategy.acceptance_length is None else strategy.acceptance_length),
+        world_size=strategy.num_devices,
+        tp_size=strategy.tp_size,
+        pp_size=strategy.pp_size,
+        dp_size=strategy.dp_size,
+        ep_size=strategy.ep_size,
+        dcp_size=strategy.dcp_size,
+        quantize_linear_action=QuantizeLinearAction(quantize_linear),
+        performance_model=performance_model,
+        do_compile=False,
+        num_hidden_layers_override=num_hidden_layers,
+    )
+    logger.info("Building strategy=%s phase=%s", strategy.name, phase)
+    return sweep_loaded_runner(ModelRunner(user_input), user_input, batches_per_rank)
+
+
+def run_strategy_comparison(
+    *,
+    model_id: str,
+    batch_sizes: Sequence[int],
+    input_length: int,
+    strategies: Sequence[StrategySpec],
+    device: str = "TEST_DEVICE",
+    quantize_linear: str = "DISABLED",
+    performance_model: str = "analytic",
+    num_hidden_layers: int = 0,
+    ttft_sla_ms: Optional[float] = None,
+    itl_sla_ms: Optional[float] = None,
+    command: str = "",
+    metrics: Sequence[str] = ("ttft", "itl"),
+) -> StrategyLatencyReport:
+    """Collect model-side TTFT and one-step ITL for explicitly supplied strategies."""
+    batches = [int(value) for value in batch_sizes]
+    if not batches or any(value < 1 for value in batches):
+        raise ValueError("batch_sizes must be positive integers")
+    if input_length < 1:
+        raise ValueError("input_length must be a positive integer")
+    if not strategies:
+        raise ValueError("at least one strategy is required")
+    requested_metrics = tuple(dict.fromkeys(str(value).lower() for value in metrics))
+    if not requested_metrics or any(value not in {"ttft", "itl"} for value in requested_metrics):
+        raise ValueError("metrics must contain ttft and/or itl")
+    if ttft_sla_ms is not None and ttft_sla_ms <= 0:
+        raise ValueError("ttft_sla_ms must be positive")
+    if itl_sla_ms is not None and itl_sla_ms <= 0:
+        raise ValueError("itl_sla_ms must be positive")
+
+    points: list[StrategyLatencyPoint] = []
+    for strategy in strategies:
+        valid = [(batch, batch // strategy.dp_size) for batch in batches if batch % strategy.dp_size == 0]
+        by_batch = {
+            batch: StrategyLatencyPoint(strategy.name, batch, batch // strategy.dp_size)
+            if batch % strategy.dp_size == 0
+            else StrategyLatencyPoint(
+                strategy.name,
+                batch,
+                None,
+                error=f"global batch {batch} is not divisible by DP={strategy.dp_size}",
+            )
+            for batch in batches
+        }
+        if valid:
+            per_rank = [item[1] for item in valid]
+            phase_metrics = []
+            if "ttft" in requested_metrics:
+                phase_metrics.append(("prefill", "ttft_s"))
+            if "itl" in requested_metrics:
+                phase_metrics.append(("decode", "itl_s"))
+            for phase, metric in phase_metrics:
+                try:
+                    phase_report = _strategy_phase_report(
+                        model_id=model_id,
+                        device=device,
+                        input_length=input_length,
+                        batches_per_rank=per_rank,
+                        strategy=strategy,
+                        phase=phase,
+                        quantize_linear=quantize_linear,
+                        performance_model=performance_model,
+                        num_hidden_layers=num_hidden_layers,
+                    )
+                    phase_points = {point.batch_size: point for point in phase_report.points}
+                    for global_batch, rank_batch in valid:
+                        source = phase_points.get(rank_batch)
+                        if source is None:
+                            continue
+                        target = by_batch[global_batch]
+                        if phase == "decode" and source.latency_s is not None:
+                            requested_accept = 5.0 if strategy.acceptance_length is None else strategy.acceptance_length
+                            accepted = min(max(requested_accept, 0.0), float(strategy.num_mtp_tokens))
+                            divisor = accepted + 1.0 if strategy.num_mtp_tokens else 1.0
+                            target.decode_step_s = source.latency_s
+                            target.average_tokens_per_step = divisor
+                            target.itl_s = source.latency_s / divisor
+                        else:
+                            setattr(target, metric, source.latency_s)
+                        if phase == "prefill":
+                            target.prefill_memory_available_gb = source.memory_available_gb
+                            target.prefill_oom = source.oom
+                        else:
+                            target.decode_memory_available_gb = source.memory_available_gb
+                            target.decode_oom = source.oom
+                except Exception as exc:
+                    logger.warning("strategy %s %s failed: %s", strategy.name, phase, exc)
+                    for global_batch, _rank_batch in valid:
+                        target = by_batch[global_batch]
+                        message = f"{phase}: {exc}"
+                        target.error = f"{target.error}; {message}" if target.error else message
+        points.extend(by_batch[batch] for batch in batches)
+
+    return StrategyLatencyReport(
+        model_id=model_id,
+        device=device,
+        input_length=input_length,
+        batch_sizes=batches,
+        strategies=list(strategies),
+        points=points,
+        performance_model=performance_model,
+        quantize_linear=quantize_linear,
+        ttft_sla_ms=ttft_sla_ms,
+        itl_sla_ms=itl_sla_ms,
+        command=command,
+        metrics=requested_metrics,
+    )

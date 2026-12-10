@@ -844,3 +844,15 @@ def dspark_adaptive_verification(params: dict[str, Any], provided: set[str]) -> 
     if not params.get("batch-range") and params.get("max-concurrency") is None:
         return "Adaptive verification requires --batch-range or --max-concurrency"
     return None
+
+
+def text_generate_batch_report(params: dict[str, Any]) -> str | None:
+    """Validate the relationship between a batch sweep and its HTML output."""
+    sizes = params.get("num-queries")
+    sizes = sizes if isinstance(sizes, list) else [sizes] if sizes is not None else []
+    html_file = params.get("html-file")
+    if len(sizes) > 1 and not html_file:
+        return "--num-queries has more than one batch; pass --html-file FILE"
+    if params.get("html-port") and not html_file:
+        return "--html-port requires --html-file"
+    return None
