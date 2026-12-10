@@ -1,0 +1,90 @@
+{
+  "date": "2026-12-11",
+  "today": "2026-12-11",
+  "runs": [
+    {
+      "log": "nightly-master-20261211-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-11",
+      "started": "2026-12-11 04:00",
+      "exit_code": 3,
+      "passed": 13202,
+      "failed": 6,
+      "errors": 0,
+      "duration_sec": 3783,
+      "coverage": {
+        "gate": "passed",
+        "line": 86.0,
+        "branch": 77.6
+      },
+      "failures": [
+        {
+          "node_id": "tests/regression/tensor_cast/test_kimi_k3.py::TestKimiK3::test_kimi_k3_fused_kernel_mode_a3_w4a8_prefill",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "TypeError: UserInputConfig.__init__() got an unexpected keyword argument 'enable_shared_expert_tp'",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "previous_day"
+        },
+        {
+          "node_id": "tests/regression/tensor_cast/test_kimi_k3.py::TestKimiK3::test_kimi_k3_fused_kernel_mode_prefill",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "TypeError: UserInputConfig.__init__() got an unexpected keyword argument 'enable_shared_expert_tp'",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "previous_day"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_qwen3_5_e2e.py::test_qwen35_tp2_parallel_shapes_compare[next]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError: model diagnostics fail for tests/assets/model_config/qwen3_next_80b_a3b (prefill): 30 non-pass finding(s)",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "previous_day"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_qwen3_5_e2e.py::test_qwen35_tp2_parallel_shapes_compare[moe]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError: model diagnostics fail for tests/assets/model_config/qwen3_5_moe_397b_a17b (prefill): 30 non-pass finding(s)",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "previous_day"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_kimi_k2_e2e.py::test_kimi_k25_compatible_parallel_shapes_compare[tp2_ep2-kimi-k2.5]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "previous_day"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_kimi_k2_e2e.py::test_kimi_k25_compatible_parallel_shapes_compare[tp2_ep2-kimi-k2.6]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError",
+          "first_seen_date": "2026-10-21",
+          "repeat_kind": "historical"
+        }
+      ],
+      "commit": "3bbe0fb0",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
+    }
+  ]
+}
