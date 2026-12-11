@@ -65,6 +65,29 @@
       "issue_numbers": [],
       "issues": [],
       "loop": "未建 issue"
+    },
+    {
+      "log": "nightly-26.3.0-20261212-0600.log",
+      "label": "26.3.0",
+      "branch": "26.3.0",
+      "date": "2026-12-12",
+      "started": "2026-12-12 06:00",
+      "exit_code": 0,
+      "passed": 12105,
+      "failed": 0,
+      "errors": 0,
+      "duration_sec": 3406,
+      "coverage": {
+        "gate": "passed",
+        "line": 85.0,
+        "branch": 76.8
+      },
+      "failures": [],
+      "commit": "68f577d1",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
     }
   ]
 }
