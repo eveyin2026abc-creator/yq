@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-13",
+  "today": "2026-12-13",
+  "runs": [
+    {
+      "log": "nightly-master-20261213-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-13",
+      "started": "2026-12-13 04:00",
+      "exit_code": 3,
+      "passed": 13310,
+      "failed": 4,
+      "errors": 0,
+      "duration_sec": 3637,
+      "coverage": {
+        "gate": "passed",
+        "line": 86.0,
+        "branch": 77.6
+      },
+      "failures": [
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_qwen3_5_e2e.py::test_qwen35_tp2_parallel_shapes_compare[next]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError: model diagnostics fail for tests/assets/model_config/qwen3_next_80b_a3b (prefill): 30 non-pass finding(s)",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_qwen3_5_e2e.py::test_qwen35_tp2_parallel_shapes_compare[moe]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError: model diagnostics fail for tests/assets/model_config/qwen3_5_moe_397b_a17b (prefill): 30 non-pass finding(s)",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_kimi_k2_e2e.py::test_kimi_k25_compatible_parallel_shapes_compare[tp2_ep2-kimi-k2.5]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_kimi_k2_e2e.py::test_kimi_k25_compatible_parallel_shapes_compare[tp2_ep2-kimi-k2.6]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError",
+          "first_seen_date": "2026-10-21",
+          "repeat_kind": "historical"
+        }
+      ],
+      "commit": "b5340bd6",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
+    }
+  ]
+}
