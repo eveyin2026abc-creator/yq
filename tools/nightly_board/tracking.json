@@ -351,6 +351,11 @@
       "commit": "b5340bd6",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261214-0600.log": {
+      "commit": "68f577d1",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
