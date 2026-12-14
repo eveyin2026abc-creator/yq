@@ -3175,13 +3175,10 @@ def _estimate_pipeline_send_recv(
     transfer_time_s = 0.0
     latency_s = 0.0
     if payload_bytes > 0:
-        latency_s = topology.latency_s
-        static_cost_s = (
-            0.0
-            if op_efficiency is not None and op_efficiency.communication_override is not None
-            else device_profile.static_cost.comm_op_cost_s
-        )
-        transfer_time_s = static_cost_s + latency_s + payload_bytes / bandwidth_bytes_ps
+        transfer_time_s = payload_bytes / bandwidth_bytes_ps
+        if op_efficiency is None or op_efficiency.communication_override is None:
+            latency_s = topology.latency_s
+            transfer_time_s += device_profile.static_cost.comm_op_cost_s + latency_s
 
     return PerformanceModel.Result(
         execution_time_s=transfer_time_s,

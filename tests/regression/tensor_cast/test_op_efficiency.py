@@ -351,22 +351,25 @@ def test_specialized_estimator_consumes_override(name, resource, stat, monkeypat
     tuned = AnalyticPerformanceModel(TEST_DEVICE, op_efficiency_profile=profile).process_op(invoke)
 
     assert tuned.statistics[STAT_KEY][resource]["source"] == "override"
-    if stat is None:
-        assert tuned.execution_time_s > baseline.execution_time_s
-    else:
-        assert tuned.statistics[stat] > baseline.statistics[stat]
-
     if resource == "communication":
-        # At the default efficiency, the only difference is the separate communication static cost.
+        prefix = "all_reduce." if stat else ("moe_allgather." if name == "moe_allgather_comm" else "")
+        assert tuned.statistics[prefix + "latency_s"] == 0.0
+        assert tuned.statistics[prefix + "bandwidth_bytes_ps"] < baseline.statistics[prefix + "bandwidth_bytes_ps"]
+        # At the default efficiency, the difference is scheduling cost plus link latency.
         default = tuned.statistics[STAT_KEY]["communication"]["default"]
         profile = OpEfficiencyProfile(TEST_DEVICE.name, {str(op): (None, None, default)}, {}, match="operator")
         monkeypatch.setattr(TEST_DEVICE.static_cost, "comm_op_cost_s", 10e-6)
         baseline = AnalyticPerformanceModel(TEST_DEVICE).process_op(invoke)
         tuned = AnalyticPerformanceModel(TEST_DEVICE, op_efficiency_profile=profile).process_op(invoke)
+        latency = baseline.statistics[prefix + "latency_s"]
+        assert latency > 0
+        expected = 10e-6 + (2 if stat else 1) * latency
         if stat is None:
-            assert baseline.execution_time_s - tuned.execution_time_s == pytest.approx(10e-6)
+            assert baseline.execution_time_s - tuned.execution_time_s == pytest.approx(expected)
         else:
-            assert baseline.statistics[stat] - tuned.statistics[stat] == pytest.approx(10e-6)
+            assert baseline.statistics[stat] - tuned.statistics[stat] == pytest.approx(expected)
             for key in baseline.statistics:
                 if isinstance(key, str) and key.endswith(".static_cost_time_s"):
                     assert tuned.statistics[key] == baseline.statistics[key]
+    else:
+        assert tuned.statistics[stat] > baseline.statistics[stat]
