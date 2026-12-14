@@ -73,6 +73,7 @@ def test_layer_roundtrip_and_per_call_cache(baseline, tmp_path):
     assert outside["P5"].hyperlink.location == "'01_decoder'!A4"
     default = sheet["G5"].value
     assert sheet["J5"].value is None
+    assert sheet["M5"].value > TEST_DEVICE.static_cost.mma_op_cost_s * 1e6
     sheet["J5"] = default / 2
     sheet["K6"] = 0.4
     outside["L7"] = 0.1
@@ -95,12 +96,9 @@ def test_layer_roundtrip_and_per_call_cache(baseline, tmp_path):
         for event in tuned.event_list
         if event.op_invoke_info.func == torch.ops.aten.mm.default
     ]
-    assert [result.statistics["static_cost_time_s"] for result in mm_results] == [
-        0.0,
-        TEST_DEVICE.static_cost.mma_op_cost_s,
-    ] * 2
     assert entries[1]["memory"]["value"] == 0.4
-    for result in mm_results[::2]:
+    for result in mm_results:
+        assert result.statistics["static_cost_time_s"] == 0.0
         assert result.execution_time_s == max(
             result.statistics[StatsKey.COMPUTE], result.statistics[StatsKey.MEMORY_ACCESS]
         )
@@ -292,7 +290,7 @@ def test_cli_rejects_invalid_workbook_options(monkeypatch, capsys, options, erro
         ("moe_allgather_comm", "communication", None),
     ],
 )
-def test_specialized_estimator_consumes_override(name, resource, stat):
+def test_specialized_estimator_consumes_override(name, resource, stat, monkeypatch):
     x = torch.empty((4, 32), device="meta", dtype=torch.bfloat16)
     kwargs = {}
     if name == "dynamic_quantize_symmetric":
@@ -357,3 +355,18 @@ def test_specialized_estimator_consumes_override(name, resource, stat):
         assert tuned.execution_time_s > baseline.execution_time_s
     else:
         assert tuned.statistics[stat] > baseline.statistics[stat]
+
+    if resource == "communication":
+        # At the default efficiency, the only difference is the separate communication static cost.
+        default = tuned.statistics[STAT_KEY]["communication"]["default"]
+        profile = OpEfficiencyProfile(TEST_DEVICE.name, {str(op): (None, None, default)}, {}, match="operator")
+        monkeypatch.setattr(TEST_DEVICE.static_cost, "comm_op_cost_s", 10e-6)
+        baseline = AnalyticPerformanceModel(TEST_DEVICE).process_op(invoke)
+        tuned = AnalyticPerformanceModel(TEST_DEVICE, op_efficiency_profile=profile).process_op(invoke)
+        if stat is None:
+            assert baseline.execution_time_s - tuned.execution_time_s == pytest.approx(10e-6)
+        else:
+            assert baseline.statistics[stat] - tuned.statistics[stat] == pytest.approx(10e-6)
+            for key in baseline.statistics:
+                if isinstance(key, str) and key.endswith(".static_cost_time_s"):
+                    assert tuned.statistics[key] == baseline.statistics[key]
