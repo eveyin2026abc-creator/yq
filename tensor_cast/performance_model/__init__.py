@@ -2970,6 +2970,14 @@ def _estimate_default(
     result = _estimate_default_without_static_cost(op_invoke_info, device_profile, op_efficiency=op_efficiency)
     if result.execution_time_s == 0:
         return result
+    # A measured compute efficiency already includes the operator's static cost.
+    if (
+        op_efficiency is not None
+        and op_efficiency.compute_source == "override"
+        and result.statistics[StatsKey.COMPUTE] > 0
+    ):
+        result.statistics["static_cost_time_s"] = 0.0
+        return result
     perf_properties = op_invoke_info.get_perf_properties()
     static_cost_time_s = _estimate_static_cost(perf_properties, device_profile) * (
         1 + perf_properties.extra_static_cost_count

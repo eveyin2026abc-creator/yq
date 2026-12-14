@@ -74,6 +74,7 @@ def test_layer_roundtrip_and_per_call_cache(baseline, tmp_path):
     default = sheet["G5"].value
     assert sheet["J5"].value is None
     sheet["J5"] = default / 2
+    sheet["K6"] = 0.4
     outside["L7"] = 0.1
     outside.move_range("A7:S7", rows=2)
     workbook.move_sheet(full, offset=1 - len(workbook.worksheets))  # The full sheet is presentation-only.
@@ -89,6 +90,20 @@ def test_layer_roundtrip_and_per_call_cache(baseline, tmp_path):
     ]
     assert [row["compute"]["value"] for row in entries[:-1]] == [default / 2, default] * 2
     assert entries[-1]["communication"]["value"] == 0.1
+    mm_results = [
+        event.perf_results["analytic"]
+        for event in tuned.event_list
+        if event.op_invoke_info.func == torch.ops.aten.mm.default
+    ]
+    assert [result.statistics["static_cost_time_s"] for result in mm_results] == [
+        0.0,
+        TEST_DEVICE.static_cost.mma_op_cost_s,
+    ] * 2
+    assert entries[1]["memory"]["value"] == 0.4
+    for result in mm_results[::2]:
+        assert result.execution_time_s == max(
+            result.statistics[StatsKey.COMPUTE], result.statistics[StatsKey.MEMORY_ACCESS]
+        )
     result = tmp_path / "result.xlsx"
     export(tuned, result)
     workbook = load_workbook(result, read_only=True)
