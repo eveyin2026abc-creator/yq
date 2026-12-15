@@ -1,0 +1,113 @@
+{
+  "date": "2026-12-16",
+  "today": "2026-12-16",
+  "runs": [
+    {
+      "log": "nightly-master-20261216-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-16",
+      "started": "2026-12-16 04:00",
+      "exit_code": 3,
+      "passed": 13376,
+      "failed": 7,
+      "errors": 0,
+      "duration_sec": 3766,
+      "coverage": {
+        "gate": "passed",
+        "line": 86.0,
+        "branch": 77.6
+      },
+      "failures": [
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_07_kimi_k2_5_3_5k_decode",
+          "status": "Not reproduced",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "ModuleNotFoundError: No module named 'transformers_modules.kimi_k2_5'",
+          "first_seen_date": "2026-11-04",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_08_kimi_k2_5_3_5k_prefill",
+          "status": "Not reproduced",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "ModuleNotFoundError: No module named 'transformers_modules.kimi_k2_5'"
+        },
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_09_kimi_k3_4k_decode",
+          "status": "Not reproduced",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "ModuleNotFoundError: No module named 'transformers_modules.kimi_k3'"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_qwen3_5_e2e.py::test_qwen35_tp2_parallel_shapes_compare[next]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError: model diagnostics fail for tests/assets/model_config/qwen3_next_80b_a3b (prefill): 30 non-pass finding(s)",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_qwen3_5_e2e.py::test_qwen35_tp2_parallel_shapes_compare[moe]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError: model diagnostics fail for tests/assets/model_config/qwen3_5_moe_397b_a17b (prefill): 30 non-pass finding(s)",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_kimi_k2_e2e.py::test_kimi_k25_compatible_parallel_shapes_compare[tp2_ep2-kimi-k2.5]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError",
+          "first_seen_date": "2026-12-10",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/model_diagnostics/e2e/test_kimi_k2_e2e.py::test_kimi_k25_compatible_parallel_shapes_compare[tp2_ep2-kimi-k2.6]",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AssertionError",
+          "first_seen_date": "2026-10-21",
+          "repeat_kind": "historical"
+        }
+      ],
+      "commit": "78f5490b",
+      "ci_miss_reason": "",
+      "issue_numbers": [
+        596
+      ],
+      "issues": [
+        {
+          "number": 596,
+          "state": "closed",
+          "closed": true,
+          "title": "Nightly: Kimi-K2.5 类补丁在同一 worker 内被冲掉后不再重打，3 个用例失败",
+          "html_url": "https://gitcode.com/Ascend/msmodeling/issues/596",
+          "assignees": [
+            "wangshen001"
+          ],
+          "created_at": "2026-11-04 10:55",
+          "error": "",
+          "first_seen_date": "2026-11-04",
+          "repeat_kind": "historical"
+        }
+      ],
+      "loop": "已闭环"
+    }
+  ]
+}
