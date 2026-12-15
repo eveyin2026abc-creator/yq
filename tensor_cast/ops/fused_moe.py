@@ -28,6 +28,7 @@ def _(
     allow_dispatch_ffn_combine: bool = True,
     *,
     is_mtp_unfused: bool = False,
+    fused_dispatch: bool = False,
 ) -> torch.Tensor:
     """
     Repeat the input tokens top-k times, and rearrange them according to the order of the experts
@@ -37,6 +38,9 @@ def _(
         x: (bsz, seq_len, hidden_size), the tokens
         topk_indices: (bsz, seq_len, top_k), the top-k experts selected by each token
         allow_dispatch_ffn_combine: Whether the compiler may fuse this MoE region into DFC.
+        fused_dispatch: The Ascend ``MoeDistributeDispatch`` kernel scatters every
+            token straight into its expert-major slot, so no top-k repeat buffer is
+            written to HBM (see ``MoEConfig.fused_distribute_comm``).
 
     Returns:
         permuted_x: (bsz * seq_len * top_k, hidden_size)

@@ -176,6 +176,12 @@ Keep the profile minimal:
 - Do not write empty overrides.
 - Do not write default `None` fields.
 - Do not write default `moe_num_experts_key="num_experts"` unless required by the reviewed code path.
+- For hybrid-attention models (`text_config.layer_types` mixes `sliding_attention` and `full_attention`),
+  set `kv_capacity_policy="hybrid_window"` only when the real engine groups layers in one shared KV pool:
+  sliding-window layers are then charged `sliding_window` tokens per request instead of the whole context
+  (implementation: `tensor_cast/core/kv_capacity.py`). Leaving it unset for such a model keeps the historical
+  full-history allocation; setting it for a model the engine charges per layer would under-estimate memory.
+  Pure full-attention models never need it.
 
 Example profile:
 

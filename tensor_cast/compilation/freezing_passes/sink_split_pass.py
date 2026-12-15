@@ -249,6 +249,10 @@ class SinkSplitPass(TensorCastGraphModulePass):
         binary_ops = [
             torch.ops.aten.mul.Tensor,
             torch.ops.tensor_cast.swiglu.default,
+            # Step5's clamped SwiGLU keeps its own operator (clamp after SiLU);
+            # sinking its per-expert split is what turns the down projection of
+            # every expert into one grouped matmul.
+            torch.ops.tensor_cast.step5_swiglu.default,
             torch.ops.tensor_cast.clamped_swiglu.default,
             torch.ops.tensor_cast.m3_swiglu.default,
             # SiTU activation (Kimi K3) — same split consumer shape as swiglu:

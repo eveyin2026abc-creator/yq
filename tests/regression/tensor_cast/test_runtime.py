@@ -143,6 +143,68 @@ def test_chrome_trace_preserves_submicrosecond_durations():
     assert sum(event["dur"] for event in events) * 1e-6 == pytest.approx(runtime.total_execution_time_s()[model.name])
 
 
+def test_input_shape_signature_compresses_tensor_lists():
+    """Tensor-list args must be rendered, not dropped: they carry the dominant shapes."""
+    uniform = [torch.empty(16, 4096, device="meta")] * 18
+    assert Runtime._render_input_shape(uniform) == "[18]x[16, 4096]"
+
+    mixed = [torch.empty(16, 4096, device="meta")] * 17 + [torch.empty(17, 4096, device="meta")]
+    assert Runtime._render_input_shape(mixed) == "[18]x{[16, 4096]x17, [17, 4096]}"
+
+    assert Runtime._render_input_shape(torch.empty(1, 2, 3, device="meta")) == "[1, 2, 3]"
+    # Only real tensors carry a shape; scalar lists and all-None lists (e.g. absent bias) are skipped.
+    assert Runtime._render_input_shape([None] * 18) is None
+    assert Runtime._render_input_shape([1, 2, 3]) is None
+    assert Runtime._render_input_shape(torch.float16) is None
+
+
+def test_input_shape_signature_caps_distinct_runs():
+    """Decode splits experts unevenly; the renderer keeps the table narrow but still truthful."""
+    uneven = [torch.empty(16 + index, 8, device="meta") for index in range(6)]
+    signature = Runtime._render_input_shape(uneven)
+    assert signature.startswith("[6]x{")
+    assert signature.endswith(", +2}")
+
+
+def test_tensor_list_ops_keep_distinct_rows_in_grouped_table():
+    """Regression: list-arg ops (grouped matmul, cat) used to collapse into one shapeless row."""
+
+    def grouped_matmul(tokens_per_expert: int) -> OpInvokeInfo:
+        experts = 18
+        return OpInvokeInfo(
+            torch.ops.tensor_cast.grouped_matmul_fp8.default,
+            (
+                [torch.empty(tokens_per_expert, 4096, device="meta", dtype=torch.int8)] * experts,
+                [torch.empty(4096, 3072, device="meta")] * experts,
+                [torch.empty((), device="meta")] * experts,
+                [torch.empty((), device="meta")] * experts,
+                [None] * experts,
+                torch.float16,
+            ),
+            {},
+            None,
+        )
+
+    small, large = grouped_matmul(16), grouped_matmul(32)
+    assert Runtime._get_input_shapes_str(small) == "[18]x[16, 4096], [18]x[4096, 3072], [18]x[], [18]x[]"
+    assert Runtime._get_input_shapes_str(small) != Runtime._get_input_shapes_str(large)
+
+    cat = OpInvokeInfo(torch.ops.aten.cat.default, [[torch.empty(32, 3072, device="meta")] * 2, 0], {}, None)
+    assert Runtime._get_input_shapes_str(cat) == "[2]x[32, 3072]"
+
+    model = AnalyticPerformanceModel(TEST_DEVICE)
+    runtime = Runtime(model, TEST_DEVICE)
+    runtime.event_list = [RuntimeEvent(op_invoke_info=info, perf_results={}) for info in (small, small, large, cat)]
+    grouped = runtime._aggregate_average_table_data(
+        first_model=None, group_by_input_shapes=True, dump_op_bound_results=False
+    )
+    assert {(key.op_name, key.input_shapes): data.count for key, data in grouped.items()} == {
+        ("tensor_cast.grouped_matmul_fp8.default", Runtime._get_input_shapes_str(small)): 2,
+        ("tensor_cast.grouped_matmul_fp8.default", Runtime._get_input_shapes_str(large)): 1,
+        ("aten.cat.default", "[2]x[32, 3072]"): 1,
+    }
+
+
 class PerfAnalysisTestMixin:
     @classmethod
     def setUpClass(cls):

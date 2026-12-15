@@ -322,12 +322,27 @@ def _rotary_emb_accepts_dtype(rotary_emb: torch.nn.Module) -> bool:
     return "dtype" in signature.parameters
 
 
+def _rotary_emb_accepts_layer_type(rotary_emb: torch.nn.Module) -> bool:
+    try:
+        signature = inspect.signature(rotary_emb.forward)
+    except (TypeError, ValueError):
+        return False
+    return "layer_type" in signature.parameters
+
+
 def _build_position_embeddings(
     rotary_emb: torch.nn.Module,
     accepts_dtype: bool,
     hidden_states: torch.Tensor,
     position_ids: torch.Tensor,
+    layer_type: Optional[str] = None,
 ):
+    # Hybrid models (Step5: sliding + full attention) resolve RoPE by layer
+    # type. MTP layers declare their own type in ``mtp_layer_types``; passing it
+    # keeps their frequency basis identical to the main stack instead of letting
+    # the rotary fall back to whatever type it defaults to.
+    if layer_type is not None and _rotary_emb_accepts_layer_type(rotary_emb):
+        return rotary_emb(hidden_states, position_ids, layer_type=layer_type)
     if accepts_dtype:
         return rotary_emb(hidden_states, position_ids, hidden_states.dtype)
     return rotary_emb(hidden_states, position_ids)
@@ -410,6 +425,27 @@ class MultiTokenPredictor(torch.nn.Module):
         #               Otherwise, the memory consumption would be higher.
         self.lm_head = torch.nn.Linear(hf_config.hidden_size, hf_config.vocab_size, bias=False)
 
+    def _gather_to_window(self, tensor, kwargs):
+        """Keep the MTP verify window whole: FlashComm1 hands it a sequence shard.
+
+        ``Step5MultiTokenPredictorLayer`` concatenates ``inputs_embeds`` with
+        ``previous_hidden_states`` and the proposal LM head indexes the full window,
+        so the draft block must see the whole chunk on both sides even when the
+        target model hands it its rank-local shard.
+        """
+        group = None
+        for module in self.modules():
+            group = getattr(module, "sequence_parallel_group", None)
+            if group is not None:
+                break
+        metadata = kwargs.get("attention_meta")
+        query_lens = getattr(metadata, "query_lens_values", None) if metadata is not None else None
+        full = sum(query_lens) if query_lens else None
+        if group is None or full is None or not isinstance(tensor, torch.Tensor) or tensor.dim() not in (2, 3):
+            return tensor
+        axis = -2 if tensor.dim() == 3 else 0
+        return group.all_gather(tensor, dim=axis) if tensor.shape[axis] != full else tensor
+
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -422,6 +458,7 @@ class MultiTokenPredictor(torch.nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
+        previous_hidden_states = self._gather_to_window(previous_hidden_states, kwargs)
         hidden_states = self.layers[spec_step_idx](
             inputs_embeds,
             positions,
@@ -433,6 +470,7 @@ class MultiTokenPredictor(torch.nn.Module):
             spec_step_idx=spec_step_idx,
             **kwargs,
         )
+        hidden_states = self._gather_to_window(hidden_states, kwargs)
         intermediate_hidden_states = hidden_states
         sampling_metadata: Optional[SamplingMetadata] = kwargs.get("sampling_metadata")
         assert sampling_metadata is not None, "No sampling metadata given for MTP"
@@ -478,6 +516,13 @@ class MtpWrapper(ModelWrapperBase):
     def get_rotary_emb(self):
         return _find_text_rotary_emb(self._inner)
 
+    def get_mtp_layer_type(self, spec_step_idx: int) -> Optional[str]:
+        """Declared attention type of an MTP step, when the config splits them out."""
+        layer_types = getattr(self.hf_config, "mtp_layer_types", None)
+        if isinstance(layer_types, list) and 0 <= spec_step_idx < len(layer_types):
+            return layer_types[spec_step_idx]
+        return None
+
     def forward(
         self,
         input_ids: Optional[torch.Tensor],
@@ -505,15 +550,22 @@ class MtpWrapper(ModelWrapperBase):
             device=next_tokens.device,
         )
         output[:, 0] = next_tokens[:, -1]
-        position_embeddings = None
-        if self.rotary_emb is not None:
-            position_embeddings = _build_position_embeddings(
-                self.rotary_emb,
-                self._rotary_emb_accepts_dtype,
-                hidden_states,
-                position_ids,
-            )
+        # One RoPE table per declared MTP layer type: hybrid models resolve the
+        # frequency basis by type, and all MTP steps usually share a type.
+        position_embeddings_by_type: dict[Optional[str], object] = {}
         for i in range(self.mtp_config.num_mtp_layers):
+            position_embeddings = None
+            if self.rotary_emb is not None:
+                layer_type = self.get_mtp_layer_type(i)
+                if layer_type not in position_embeddings_by_type:
+                    position_embeddings_by_type[layer_type] = _build_position_embeddings(
+                        self.rotary_emb,
+                        self._rotary_emb_accepts_dtype,
+                        hidden_states,
+                        position_ids,
+                        layer_type=layer_type,
+                    )
+                position_embeddings = position_embeddings_by_type[layer_type]
             if input_ids is not None:
                 input_ids = torch.ops.tensor_cast.shift_and_update_input_ids(
                     input_ids, sampling_metadata.query_start_loc, next_tokens

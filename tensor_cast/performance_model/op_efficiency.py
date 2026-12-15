@@ -22,10 +22,37 @@ STAT_KEY = "op_efficiency"
 EFFICIENCY_COMPONENTS = ("compute", "memory", "communication")
 OUTSIDE_LAYER_TYPE = "outside_layers"
 EfficiencyKey = tuple[str, int] | str
+_OPERATOR_VARIANT_RESOLVERS = {}
 
 
 class OpEfficiencyWorkbookError(ValueError):
     """An operator efficiency workbook could not be loaded or saved."""
+
+
+def register_op_efficiency_variant(op):
+    """Register a stable operator-name variant used by workbook matching.
+
+    A variant resolver receives ``OpInvokeInfo`` and returns a short suffix.
+    It is intended for one tensor_cast op that dispatches to materially
+    different kernels based on non-shape arguments.
+    """
+
+    def decorator(resolver):
+        if op in _OPERATOR_VARIANT_RESOLVERS:
+            raise ValueError(f"Operator efficiency variant already registered for {op}")
+        _OPERATOR_VARIANT_RESOLVERS[op] = resolver
+        return resolver
+
+    return decorator
+
+
+def operator_efficiency_name(info):
+    name = str(info.func)
+    resolver = _OPERATOR_VARIANT_RESOLVERS.get(info.func)
+    if resolver is None:
+        return name
+    variant = resolver(info)
+    return name if not variant else f"{name}[{variant}]"
 
 
 @dataclass
@@ -80,7 +107,7 @@ class OpEfficiencyProfile:
 
     def key_for(self, info):
         if self.match == "operator":
-            return str(info.func)
+            return operator_efficiency_name(info)
         return getattr(info, "op_efficiency_key", None)
 
     def resolve(self, key, device_profile):
@@ -104,7 +131,7 @@ def operator_signature(info):
     inputs = list(tensors((info.args, info.kwargs)))
     outputs = list(tensors(info.out))
     return (
-        str(info.func),
+        operator_efficiency_name(info),
         str([list(t.shape) for t in inputs]),
         str([list(t.shape) for t in outputs]),
         ",".join(str(t.dtype).removeprefix("torch.") for t in inputs),

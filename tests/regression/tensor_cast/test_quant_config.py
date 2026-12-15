@@ -76,3 +76,30 @@ class QuantConfigTestCase(unittest.TestCase):
             test_result = [pattern_match(case, modules_to_not_convert) for case in test_case]
 
         self.assertListEqual(test_result, match_result)
+
+
+def test_non_expert_none_keeps_those_linears_unquantized():
+    """``NONE`` excludes non-expert linears instead of overriding their action.
+
+    A BF16 checkpoint with MXFP8 routed experts runs exactly this layout: the
+    experts are quantized by ``--quantize-linear-action`` while the attention /
+    dense / shared-expert projections stay in the checkpoint dtype.
+    """
+    from tensor_cast.core.quantization.config import create_quant_config
+    from tensor_cast.core.quantization.datatypes import QuantizeLinearAction
+    from tensor_cast.utils import pattern_match
+
+    config = create_quant_config(
+        quantize_linear_action=QuantizeLinearAction.FP8,
+        quantize_non_expert_linear_action=QuantizeLinearAction.NONE,
+    )
+    excluded = config.modules_to_not_convert
+    for name in (
+        "model.layers.0.self_attn.q_proj",
+        "model.layers.0.mlp.gate_proj",
+        "model.layers.0.mlp.shared_experts.down_proj",
+    ):
+        assert pattern_match(name, excluded), name
+    # Routed experts keep the broad action and must not be excluded.
+    assert not pattern_match("model.layers.3.experts.7.down_proj", excluded)
+    assert pattern_match("lm_head", excluded)

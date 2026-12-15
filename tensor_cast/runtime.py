@@ -17,6 +17,7 @@
 import collections
 import contextlib
 import dataclasses
+import itertools
 import json
 import logging
 import threading
@@ -105,6 +106,10 @@ def _normalize_meta_elementwise_args(func, args, kwargs):
 BoundComponentTotals = Dict[str, float]
 BoundComponentsByModel = Dict[str, BoundComponentTotals]
 _BOUND_COMPONENT_KEYS = (MEMORY_BOUND, COMMUNICATION_BOUND, COMPUTE_BOUND_MMA, COMPUTE_BOUND_GP)
+# Distinct runs kept when rendering a tensor-list argument in the "Input Shapes" column. Expert
+# lists stay short in prefill (all ranks equal) but split unevenly in decode; capping the runs
+# keeps the table narrow while the trailing "+N" still reports what was folded away.
+_MAX_INPUT_SHAPE_RUNS = 4
 
 
 def _default_bound_component_totals() -> BoundComponentTotals:
@@ -575,13 +580,41 @@ class Runtime(TorchDispatchMode):
             return f"{seconds * 1e6:.3f}us"
         return f"{seconds * 1e9:.3f}ns"
 
-    @staticmethod
-    def _get_input_shapes_str(op_info: "OpInvokeInfo") -> str:
+    @classmethod
+    def _render_input_shape(cls, value: Any) -> Optional[str]:
+        """Renders one operator argument as a shape signature, or None when it carries no shape.
+
+        Tensor-list arguments (the per-expert lists of grouped matmul, ``aten.cat`` inputs) used to
+        be skipped, which silently collapsed every call of such an op into a single row with an
+        empty "Input Shapes" cell. They are rendered run-length encoded instead, so a long list
+        does not widen the table: ``[18]x[16, 4096]`` for a uniform list and
+        ``[18]x{[16, 4096]x17, [17, 4096]}`` when one member differs.
+        """
+        if isinstance(value, torch.Tensor):
+            return str(list(value.shape))
+        if not isinstance(value, (list, tuple)):
+            return None
+        members = [cls._render_input_shape(item) for item in value]
+        if all(member is None for member in members):
+            return None
+        rendered = ["None" if member is None else member for member in members]
+        runs = [(shape, len(list(run))) for shape, run in itertools.groupby(rendered)]
+        if len(runs) == 1:
+            return f"[{len(rendered)}]x{runs[0][0]}"
+        kept, dropped = runs[:_MAX_INPUT_SHAPE_RUNS], runs[_MAX_INPUT_SHAPE_RUNS:]
+        body = ", ".join(shape if count == 1 else f"{shape}x{count}" for shape, count in kept)
+        if dropped:
+            body += f", +{len(dropped)}"
+        return f"[{len(rendered)}]x{{{body}}}"
+
+    @classmethod
+    def _get_input_shapes_str(cls, op_info: "OpInvokeInfo") -> str:
         """Extracts tensor shapes from operator arguments for display."""
         shapes = []
         for arg in op_info.args:
-            if isinstance(arg, torch.Tensor):
-                shapes.append(str(list(arg.shape)))
+            signature = cls._render_input_shape(arg)
+            if signature is not None:
+                shapes.append(signature)
         return ", ".join(shapes)
 
     def _aggregate_average_table_data(

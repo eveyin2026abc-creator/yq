@@ -182,7 +182,15 @@ def create_quant_config(
     # returns the first matching wildcard in insertion order, so non-expert-specific
     # patterns must come first to override the broad action for those modules
     # (e.g. ``--quantize-linear-action W4A4_MXFP`` for experts + non-expert FP8).
-    if quantize_non_expert_linear_action != QuantizeLinearAction.DISABLED:
+    if quantize_non_expert_linear_action == QuantizeLinearAction.NONE:
+        # Explicit "keep these BF16": exclude the non-expert patterns instead of
+        # overriding their action, so the broad action never reaches them.
+        quant_config.modules_to_not_convert = [
+            *quant_config.modules_to_not_convert,
+            *_NON_EXPERT_LINEAR_PATTERNS,
+        ]
+        effective_non_expert_action = QuantizeLinearAction.DISABLED
+    elif quantize_non_expert_linear_action != QuantizeLinearAction.DISABLED:
         effective_non_expert_action = quantize_non_expert_linear_action
     elif model_type in _PER_SAMPLE_NON_EXPERT_MODELS and quantize_linear_action == QuantizeLinearAction.W8A8_DYNAMIC:
         effective_non_expert_action = quantize_linear_action

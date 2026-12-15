@@ -502,6 +502,11 @@ class ParallelMoELayer(ModelWrapperBase):
             self.transform_dp_group = self.global_dp_group.world_size != self.ep_group.world_size
         else:
             self.transform_dp_group = self.global_dp_group.world_size != 1
+        if module.moe_config.input_is_sequence_parallel:
+            # FlashComm1: the decoder layer already produced the rank-local
+            # sequence shard and the routed result has to stay on it, so the
+            # pre-MoE slice and the post-MoE all-gather would both be wrong.
+            self.transform_dp_group = False
 
     def _forward_ep_raw_logits(
         self,
@@ -889,6 +894,38 @@ class FusedMoETensorCast(FusedMoEBase):
                 int(getattr(config.moe_comm, "allgather_token_threshold", 0) or 0),
                 self.ep_group.world_size,
             )
+        self._fused_dispatch_activation_dtype = self._resolve_fused_dispatch_activation_dtype(moe_config)
+
+    def _resolve_fused_dispatch_activation_dtype(self, moe_config: MoEConfig):
+        """Activation dtype the fused dispatch quantizes to, or None to keep the exchange.
+
+        vllm-ascend's ``npu_moe_distribute_dispatch`` quantizes the permuted
+        tokens before the exchange whenever the expert GEMMs are quantized
+        (``MoEQuantParams.dispatch_with_quant``), so the all_to_all carries one
+        byte per element instead of two and the per-token scales travel in their
+        own much smaller exchange. Only resolved for the FP8 expert recipe, which
+        is what ``--quantize-linear-action FP8`` produces; the INT8 W8A8 recipe
+        keeps its dedicated ``_forward_quantized_ep`` path.
+        """
+        if not moe_config.fused_distribute_comm or self.experts is None or not self.experts._is_module_list:
+            return None
+        for expert in self.experts.experts:
+            for name in ("gate_proj", "up_proj", "down_proj"):
+                linear = getattr(expert, name, None)
+                if isinstance(linear, ModelWrapperBase):
+                    linear = linear.unwrap()
+                if not isinstance(linear, TensorCastQuantLinear):
+                    return None
+                quant_config = linear.quant_config
+                if (
+                    quant_config.quant_type != LinearQuantType.FP8
+                    or quant_config.dynamic_quant_granularity
+                    not in (QuantGranularity.PER_TENSOR, QuantGranularity.PER_SAMPLE)
+                    or quant_config.dynamic_quant_scheme != QuantScheme.SYMMETRIC
+                    or linear.activation_scale is not None
+                ):
+                    return None
+        return torch.float8_e4m3fn
 
     def _run_shared_experts(self, hidden_states: torch.Tensor) -> torch.Tensor:
         if self.shared_experts is None:
@@ -1053,24 +1090,32 @@ class FusedMoETensorCast(FusedMoEBase):
         *,
         use_allgather_fast_path: bool = False,
     ) -> List[torch.Tensor]:
+        x = torch.ops.tensor_cast.init_routing_v2(
+            x,
+            expert_indices,
+            self.allow_dispatch_ffn_combine,
+            fused_dispatch=self.moe_config.fused_distribute_comm,
+        )
         if use_allgather_fast_path and self.ep_group.world_size > 1:
-            # Fast path: gather the original tokens once, then route and run
-            # the local experts locally. ``init_routing_v2`` keeps its routing
-            # charge and feeds the billing op as ``routed``.
-            routed = torch.ops.tensor_cast.init_routing_v2(
-                x,
-                expert_indices,
-                self.allow_dispatch_ffn_combine,
-            )
-            dispatched_x = self._moe_allgather_comm(routed, x, sum(output_split_sizes_by_device))
+            # The small-batch path gathers routed BF16 rows and executes local
+            # experts; fused-dispatch quantization only models the all-to-all
+            # exchange used by the regular Step-5 path.
+            dispatched_x = self._moe_allgather_comm(x, x, sum(output_split_sizes_by_device))
         else:
-            x = torch.ops.tensor_cast.init_routing_v2(
-                x,
-                expert_indices,
-                self.allow_dispatch_ffn_combine,
-            )
+            activation_dtype = self._fused_dispatch_activation_dtype
+            if activation_dtype is not None:
+                # npu_moe_distribute_dispatch quantizes the permuted block before the
+                # exchange when the expert GEMMs are quantized, so the all_to_all
+                # carries one byte per element instead of two. The per-token scales
+                # ride in their own much smaller exchange.
+                x, _ = torch.ops.tensor_cast.dynamic_quantize_symmetric(
+                    x, [-1], scale_dtype=torch.float32, out_dtype=activation_dtype
+                )
             dispatched_x = self.ep_group.all_to_all(x, output_split_sizes_by_device, input_split_sizes_by_device)
-        return self.rearrange_token_by_expert(dispatched_x, output_split_sizes_by_device, output_split_sizes_by_expert)
+        dispatched_x = self.rearrange_token_by_expert(
+            dispatched_x, output_split_sizes_by_device, output_split_sizes_by_expert
+        )
+        return dispatched_x
 
     def combine_tokens(
         self,
@@ -1081,7 +1126,15 @@ class FusedMoETensorCast(FusedMoEBase):
         output_split_sizes_by_expert: Optional[List[List[int]]],
         *,
         use_allgather_fast_path: bool = False,
+        weights: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
+        """Return ``[tokens, top_k, hidden]``, or ``[tokens, hidden]`` when weighted.
+
+        ``weights`` asks for the fused Ascend ``MoeDistributeCombine`` shape: the
+        kernel unpermutes, scales by the routing weight and reduces the top-k, so
+        the ``[tokens, top_k, hidden]`` block is never written to HBM. Without it
+        the caller has to expand, scale and reduce that block itself.
+        """
         x = self.rearrange_token_by_device(x, output_split_sizes_by_expert)
         if use_allgather_fast_path and self.ep_group.world_size > 1:
             # Fast path: broadcast ALL local-expert output rows this rank
@@ -1093,7 +1146,8 @@ class FusedMoETensorCast(FusedMoEBase):
             combined_x = self._moe_allgather_comm(x, x, local_rows)
         else:
             combined_x = self.ep_group.all_to_all(x, input_split_sizes_by_device, output_split_sizes_by_device)
-        return torch.ops.tensor_cast.unpermute_tokens(combined_x, expert_indices)
+        combined_x = torch.ops.tensor_cast.unpermute_tokens(combined_x, expert_indices, probs=weights)
+        return combined_x
 
     def forward(
         self,
@@ -1170,8 +1224,12 @@ class FusedMoETensorCast(FusedMoEBase):
             split_sizes[1],
             split_sizes[3],
             use_allgather_fast_path=small_batch_allgather,
+            weights=expert_weights if self.moe_config.fused_distribute_comm else None,
         )
-        final_hidden_states = (combined_hidden_states * expert_weights.unsqueeze(-1)).sum(dim=-2)
+        if self.moe_config.fused_distribute_comm:
+            final_hidden_states = combined_hidden_states
+        else:
+            final_hidden_states = (combined_hidden_states * expert_weights.unsqueeze(-1)).sum(dim=-2)
 
         # Handle shape mismatch when input is 2D (e.g., Qwen3.5 with certain configurations)
         # The combined_hidden_states may have extra tokens due to TP sharding padding

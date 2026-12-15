@@ -57,8 +57,10 @@ class compilation:
         # chrome trace lane name.
         role = "shared_expert"
         stream_id = 2
-        # None = auto ("staged" when the router-output anchor is locatable,
-        # otherwise "whole"); "staged"/"whole" forces a mode for debugging.
+        # None = the default "whole" lowering (one concurrent block, no anchors).
+        # "staged" opts into the finer per-class split, which still needs the
+        # router-output anchor and is unstable on deep stacks (issue #659);
+        # "whole" is accepted as an explicit alias of the default.
         force_mode = None
         # False (default) = yield to dispatch_ffn_combine fusion: when a fused
         # routing op is present this feature stays off. True keeps the feature

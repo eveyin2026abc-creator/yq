@@ -95,7 +95,13 @@ def _routed_deps(wait):
 
 
 def _apply(gm, **overrides):
-    settings = {"enable": True}
+    """Run the pass with the feature on; the staged split is opt-in.
+
+    ``multistream_overlap_shared_expert`` lowers the whole region by default, so
+    the tests that pin the finer per-stage lowering (anchors, spills, records)
+    ask for it explicitly instead of inheriting it.
+    """
+    settings = {"enable": True, "force_mode": "staged"}
     settings.update(overrides)
     with _override_lane_config(**settings):
         SharedExpertLanePass()(gm)
@@ -810,6 +816,83 @@ class LaneModuleHelpersTest(unittest.TestCase):
         for func in (_WAIT, _RECORD, _SPILL, _LANE_BEGIN, _LANE_END):
             info = OpInvokeInfo(func, (x, 0), {}, x)
             self.assertEqual(_estimate_internal_multistream_anchor(info, TEST_DEVICE).execution_time_s, 0.0)
+
+
+class PlainOptionLowersWholeRegionTest(unittest.TestCase):
+    """``--compilation-config multistream_overlap_shared_expert`` is enough."""
+
+    @staticmethod
+    def _root():
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            compilation=SimpleNamespace(
+                multistream=SimpleNamespace(enable=False),
+                passes=SimpleNamespace(enable_sequence_parallel=False),
+                fusion_patterns=SimpleNamespace(
+                    enable_matmul_allreduce=False,
+                    enable_dispatch_ffn_combine=False,
+                    enable_mlapo=False,
+                ),
+                multistream_overlap_shared_expert=SimpleNamespace(enable=False, force_mode=None),
+            )
+        )
+
+    def test_option_enables_the_feature_without_choosing_a_mode(self):
+        from tensor_cast.core.compilation_config import apply_compilation_config
+
+        root = self._root()
+        apply_compilation_config(["multistream_overlap_shared_expert"], root=root)
+        lane = root.compilation.multistream_overlap_shared_expert
+        self.assertTrue(lane.enable)
+        self.assertIsNone(lane.force_mode)
+
+    def test_absent_option_resets_the_feature(self):
+        from tensor_cast.core.compilation_config import apply_compilation_config
+
+        root = self._root()
+        root.compilation.multistream_overlap_shared_expert.enable = True
+        apply_compilation_config([], root=root)
+        lane = root.compilation.multistream_overlap_shared_expert
+        self.assertFalse(lane.enable)
+
+    def test_the_coarse_companion_option_is_gone(self):
+        from tensor_cast.core.compilation_config import apply_compilation_config
+
+        with self.assertRaises(ValueError):
+            apply_compilation_config(["multistream_overlap_shared_expert_whole"], root=self._root())
+
+    def test_unknown_option_message_lists_only_real_options(self):
+        from tensor_cast.core.compilation_config import COMPILATION_CONFIG_OPTIONS
+
+        self.assertIn("multistream_overlap_shared_expert", COMPILATION_CONFIG_OPTIONS)
+        self.assertNotIn("multistream_overlap_shared_expert_whole", COMPILATION_CONFIG_OPTIONS)
+
+
+class DefaultLoweringTest(unittest.TestCase):
+    """The default lowering is the anchor-free whole region."""
+
+    def test_default_is_one_concurrent_block(self):
+        gm = _apply(_build_moe_graph(), force_mode=None)
+        self.assertEqual(len(_stage_records(gm)), 1)
+        self.assertEqual(_count(gm, _SPILL), 0)
+        # one lane bind + the join wait
+        self.assertEqual(_count(gm, _WAIT), 2)
+
+    def test_staged_split_stays_opt_in(self):
+        gm = _apply(_build_moe_graph(), force_mode=None)
+        kinds = [node.args[2].split(":")[1] for node in _stage_records(gm)]
+        self.assertEqual(kinds, ["mixed"])
+
+    def test_unknown_force_mode_falls_back_to_whole(self):
+        gm = _apply(_build_moe_graph(), force_mode="bogus")
+        self.assertEqual(len(_stage_records(gm)), 1)
+        self.assertEqual(_count(gm, _SPILL), 0)
+
+    def test_staged_requires_the_router_anchor(self):
+        gm = _apply(_build_moe_graph(router=False), force_mode="staged")
+        self.assertEqual(len(_stage_records(gm)), 1)
+        self.assertEqual(_count(gm, _SPILL), 0)
 
 
 if __name__ == "__main__":

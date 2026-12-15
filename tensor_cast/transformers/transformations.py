@@ -114,7 +114,14 @@ def _resolve_target_decoder_layers(model: "ModelWrapperBase") -> Optional[torch.
     nested = getattr(unwrapped, "model", None)
     if nested is not None and hasattr(nested, "layers"):
         candidates.append(nested.layers)
-    language_model = get_vl_language_model(model)
+    # Pipeline construction narrows VL stages to a language-only wrapper while
+    # retaining the original VL hf_config.  In that state the registered VL
+    # path (for example ``language_model``) is intentionally no longer present;
+    # the direct ``layers`` candidates above are the authoritative layout.
+    try:
+        language_model = get_vl_language_model(model)
+    except (AttributeError, TypeError):
+        language_model = None
     if language_model is not None:
         if hasattr(language_model, "layers"):
             candidates.append(language_model.layers)
@@ -152,6 +159,34 @@ def apply_pcp_mtp_layer_types(hf_config, num_mtp_layers: int, pcp_size: int) -> 
     layer_types[mtp_start:] = ["deepseek_sparse_attention"] * num_mtp_layers
 
 
+def _extend_per_layer_types(hf_config, field: str, mtp_field: str, num_mtp_layers: int) -> None:
+    """Extend a per-layer dispatch list so the appended MTP layers are covered.
+
+    Some checkpoints (the Step family) pad ``layer_types`` / ``mlp_layer_types``
+    with one trailing entry per MTP layer. The HF config splits those entries
+    into ``mtp_layer_types`` / ``mtp_mlp_layer_types`` because its own length
+    validation only accepts ``num_hidden_layers`` entries. Blindly repeating the
+    last main-stack type would mis-label MTP layers whose declared type differs
+    from the final dense layer (e.g. Step-5 ends in a sparse full-attention
+    layer while its MTP layers are dense sliding attention), so prefer the
+    declared MTP tail and only pad with the last entry when it is absent.
+    """
+    value = getattr(hf_config, field, None)
+    if not isinstance(value, list) or not value:
+        return
+    num_hidden_layers = int(getattr(hf_config, "num_hidden_layers", len(value)) or len(value))
+    target = num_hidden_layers + num_mtp_layers
+    if len(value) >= target:
+        return
+    missing = target - len(value)
+    mtp_value = getattr(hf_config, mtp_field, None)
+    filler: list = []
+    if isinstance(mtp_value, list):
+        filler = list(mtp_value[len(value) - num_hidden_layers :])
+    filler += [value[-1]] * (missing - len(filler))
+    setattr(hf_config, field, list(value) + filler[:missing])
+
+
 def maybe_enable_mtp(model: "ModelWrapperBase") -> "ModelWrapperBase":
     if not model.model_config.mtp_config:
         return model
@@ -170,29 +205,22 @@ def maybe_enable_mtp(model: "ModelWrapperBase") -> "ModelWrapperBase":
         if layers is not None:
             mtp_config.mtp_block_module_name = type(layers[-1]).__name__
 
-    if hasattr(hf_config, "layer_types") and isinstance(hf_config.layer_types, list) and hf_config.layer_types:
-        hf_config.layer_types.extend([hf_config.layer_types[-1]] * mtp_config.num_mtp_layers)
-        # GLM-5.3-Flash keeps a full-attention MTP block: the measured PCP MTP
-        # step runs MLA on [7680, 64, 512]. The checkpoint config only lists the
-        # 45 main layers, so appending the last main layer's type would make the
-        # block a KDA layer instead. Restrict the correction to PCP so the
-        # non-PCP MTP path keeps its existing layer type.
-        parallel_config = getattr(model.model_config, "parallel_config", None)
-        pcp_size = getattr(parallel_config, "prefill_context_parallel_size", 1) if parallel_config is not None else 1
-        apply_pcp_mtp_layer_types(
-            hf_config, mtp_config.num_mtp_layers, int(pcp_size) if isinstance(pcp_size, int) else 1
-        )
-    if (
-        hasattr(hf_config, "mlp_layer_types")
-        and isinstance(hf_config.mlp_layer_types, list)
-        and hf_config.mlp_layer_types
-    ):
-        hf_config.mlp_layer_types.extend([hf_config.mlp_layer_types[-1]] * mtp_config.num_mtp_layers)
-    if hasattr(hf_config, "indexer_types") and isinstance(hf_config.indexer_types, list) and hf_config.indexer_types:
+    _extend_per_layer_types(hf_config, "layer_types", "mtp_layer_types", mtp_config.num_mtp_layers)
+    _extend_per_layer_types(hf_config, "mlp_layer_types", "mtp_mlp_layer_types", mtp_config.num_mtp_layers)
+    # GLM-5.3-Flash keeps a full-attention MTP block under PCP. Apply that
+    # correction after extending the per-layer list so both model families keep
+    # their declared MTP tails.
+    parallel_config = getattr(model.model_config, "parallel_config", None)
+    pcp_size = getattr(parallel_config, "prefill_context_parallel_size", 1) if parallel_config is not None else 1
+    apply_pcp_mtp_layer_types(
+        hf_config, mtp_config.num_mtp_layers, int(pcp_size) if isinstance(pcp_size, int) else 1
+    )
+    indexer_types = getattr(hf_config, "indexer_types", None)
+    if isinstance(indexer_types, list) and indexer_types:
         if getattr(hf_config, "model_type", None) == "glm_moe_dsa" and glm5_uses_indexshare(hf_config):
-            extend_glm5_indexer_types_for_mtp(hf_config.indexer_types, mtp_config.num_mtp_layers)
+            extend_glm5_indexer_types_for_mtp(indexer_types, mtp_config.num_mtp_layers)
         else:
-            hf_config.indexer_types.extend([hf_config.indexer_types[-1]] * mtp_config.num_mtp_layers)
+            _extend_per_layer_types(hf_config, "indexer_types", "mtp_indexer_types", mtp_config.num_mtp_layers)
 
     orig_dtype = torch.get_default_dtype()
     torch.set_default_dtype(model.model_config.dtype)
@@ -885,6 +913,20 @@ def shard_model_by_tp(
             # 2. we can define a class to represent the data with clearer semantics
             tp_plan = {}
 
+            _tp_model_profile = get_model_profile(self.hf_config.model_type)
+            # vLLM-Ascend FlashComm1 (``use_sequence_parallel_moe``) replaces the
+            # TP all-reduce with a reduce-scatter on the sequence axis, which the
+            # Step5 decoder layer performs itself right after the projection. The
+            # row-parallel modules must therefore keep their partial sum only;
+            # every other model, and a Step5 run without the SP pass, is unchanged.
+            sp_partial_output = (
+                {"reduce_output": False}
+                if config.compilation.passes.enable_sequence_parallel
+                and _tp_model_profile is not None
+                and _tp_model_profile.model_family == "step5"
+                else {}
+            )
+
             embedding_parallel = self.model_config.parallel_config.embedding_parallel
             if embedding_parallel:
                 params = {
@@ -978,8 +1020,9 @@ def shard_model_by_tp(
             mla_cls = self.model_config.mla_config.mla_cls if self.model_config.mla_config else None
             if self.model_config.mla_config is not None and self.model_config.mla_config.enable_dsa_cp:
                 params["disable_tp"] = True
+            o_proj_params = {**params, **sp_partial_output}
             for prefix in layer_prefixes:
-                tp_plan.update({tp_plan_nested_module_path(prefix, "o_proj"): (ROWWISE_LINEAR, params)})
+                tp_plan.update({tp_plan_nested_module_path(prefix, "o_proj"): (ROWWISE_LINEAR, o_proj_params)})
                 if mla_cls is not None:
                     tp_plan.update(mla_cls.build_o_proj_tp_plan_extras(prefix, params, config_info))
 
@@ -1079,12 +1122,13 @@ def shard_model_by_tp(
                 "tp_group": mlp_tp_group,
                 "global_tp_group": tp_group,
             }
+            down_proj_params = {**params, **sp_partial_output}
             for prefix in layer_prefixes:
                 tp_plan.update(
                     {
                         tp_plan_module_path(prefix, "mlp.gate_proj"): (COLWISE_LINEAR, params),
                         tp_plan_module_path(prefix, "mlp.up_proj"): (COLWISE_LINEAR, params),
-                        tp_plan_module_path(prefix, "mlp.down_proj"): (ROWWISE_LINEAR, params),
+                        tp_plan_module_path(prefix, "mlp.down_proj"): (ROWWISE_LINEAR, down_proj_params),
                     }
                 )
                 if model_profile is not None and model_profile.model_family == "glm4v":
@@ -1368,11 +1412,11 @@ def shard_model_by_tp(
 
     parallel_config = model.model_config.parallel_config
     group_manager = model.parallel_group_manager
+    model_type = model.hf_config.model_type
     projection_overrides = {}
     qkv_size = parallel_config.qkv_iproj_tp_size
     gate_size = parallel_config.gproj_tp_size
     if qkv_size > 1 or gate_size > 1:
-        model_type = model.hf_config.model_type
         qkv_group = group_manager.qkv_iproj_tp_group
         gate_group = group_manager.gproj_tp_group
         found_kda = False
@@ -1409,6 +1453,13 @@ def shard_model_by_tp(
             continue
         shared = moe._inner.fused_moe.shared_experts
         if shared is None or moe.num_external_shared_experts:
+            continue
+        if model_type in ("step5", "step5_vl") and not shared_local_tp:
+            # Step-5 deployment uses enable_shared_expert_dp=true: shared
+            # expert weights stay replicated and consume the rank-local
+            # FlashComm1 sequence shard. Only an explicit local TP size opts
+            # into sharding these projections.
+            moe.shared_expert_tp_enabled = False
             continue
         linears = tuple(getattr(shared, name, None) for name in ("gate_proj", "up_proj", "down_proj"))
         group = moe.shared_expert_tp_group

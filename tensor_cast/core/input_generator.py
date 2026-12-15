@@ -46,6 +46,12 @@ from ..performance_model import bytes_of_tensor
 from ..transformers.utils import get_attention_quant_config, logger
 from ..utils import exact_division
 from .pcp import build_pcp_batch_metadata, project_pcp_prefill_lengths
+from .kv_capacity import (
+    POLICY_FULL,
+    capacity_num_blocks,
+    kv_capacity_seq_len,
+    resolve_kv_capacity_policy,
+)
 from .vision_geometry import VISION_IMAGE_BOUNDARY_TOKEN_COUNT
 
 # Qwen2-VL / Qwen3-VL preprocessor_config.json defaults when no local config is available.
@@ -1583,6 +1589,50 @@ def _shard_kv_heads(total_kv_heads: int, tensor_parallel_size: int) -> int:
     return 1
 
 
+def _resolve_kv_capacity_lengths(
+    total_kv_tokens: Optional[int],
+    request_seq_lens: Optional[list[int]],
+    draft_tail_tokens: int,
+    batch_size: Optional[int],
+) -> tuple[Optional[int], int]:
+    """Per-request (history, this-step writes) token counts for the capacity policy.
+
+    Returns ``(None, query_len)`` when the caller supplied no token budget (unit
+    fixtures, non-paged paths): the capacity policy is then inert and every layer
+    keeps the global block count.
+    """
+    query_len = max(int(draft_tail_tokens or 0), 0)
+    if request_seq_lens:
+        return max(int(length) for length in request_seq_lens), query_len
+    if total_kv_tokens and batch_size:
+        return max(int(total_kv_tokens) // int(batch_size) - query_len, 0), query_len
+    return None, query_len
+
+
+def _resolve_kv_capacity_num_blocks(
+    model,
+    layer_idx: int,
+    policy: str,
+    block_size: int,
+    batch_size: Optional[int],
+    seq_len: Optional[int],
+    query_len: int,
+) -> Optional[int]:
+    """Layer-local block count for the capacity policy, or None to keep ``num_blocks``.
+
+    Only a layer whose capacity is narrower than the full history gets its own
+    count, which keeps the full-attention layers (and every model without a
+    policy) byte-identical to the historical allocation.
+    """
+    if policy == POLICY_FULL or seq_len is None or not batch_size or block_size <= 0:
+        return None
+    capacity = kv_capacity_seq_len(model, layer_idx, seq_len, query_len, policy=policy)
+    if capacity >= seq_len + query_len:
+        # Window not saturated yet (``seq_len <= window``): no saving to model.
+        return None
+    return dcp_sharded_num_blocks(model, capacity_num_blocks(capacity, batch_size, block_size))
+
+
 def _get_kv_cache_info(
     model,
     num_blocks: int,
@@ -1634,10 +1684,21 @@ def _get_kv_cache_info(
             "with the target model layout."
         )
 
+    # Layered KV capacity (see ``core/kv_capacity.py``). "full" -- the default for
+    # every model that does not declare a policy -- keeps the single global block
+    # count, so this block is inert unless a hybrid-attention profile opts in.
+    kv_capacity_policy = resolve_kv_capacity_policy(model)
+    capacity_seq_len, capacity_query_len = _resolve_kv_capacity_lengths(
+        total_kv_tokens, request_seq_lens, draft_tail_tokens, batch_size
+    )
+
     for i in range(model.num_hidden_layers):
         kvcache_dtype = _resolve_main_kv_cache_dtype(model, i)
         is_draft_layer = draft_enabled and i >= num_target_layers
         layer_num_blocks = num_blocks
+        # True when the capacity policy shrank this layer; its bytes are then
+        # amortised over the full-history token budget (see the accumulation).
+        narrowed_layer = False
 
         text_layer_count = int(getattr(model.text_config, "num_hidden_layers", 0) or 0)
         pcp_size = getattr(parallel_config, "prefill_context_parallel_size", 1)
@@ -1830,11 +1891,25 @@ def _get_kv_cache_info(
                 int(model.text_config.num_key_value_heads),
                 parallel_config.tensor_parallel_size,
             )
+            # Only this branch owns a whole-history paged cache that the capacity
+            # policy can narrow; draft/V4/MiMo keep their own sizing branches.
+            narrowed_blocks = _resolve_kv_capacity_num_blocks(
+                model,
+                i,
+                kv_capacity_policy,
+                block_size,
+                batch_size,
+                capacity_seq_len,
+                capacity_query_len,
+            )
+            if narrowed_blocks is not None:
+                layer_num_blocks = narrowed_blocks
+                narrowed_layer = True
 
             kv_cache_by_layers[i] = torch.empty(
                 [
                     2,
-                    num_blocks,
+                    layer_num_blocks,
                     block_size,
                     kv_heads,
                     model.head_dim,
@@ -1845,7 +1920,13 @@ def _get_kv_cache_info(
         # linear_attention layers keep a placeholder for PP/forward indexing but
         # do not own a real paged KV cache, so they must not inflate per-token cost.
         if i not in excluded_layers:
-            kv_cache_per_token += bytes_of_tensor(kv_cache_by_layers[i]) / (layer_num_blocks * block_size)
+            # A windowed layer stops growing once the window is full, so its pooled
+            # bytes are amortised over the full-history token budget instead of its
+            # own block count. That keeps ``all_mem / kv_cache_per_token / block``
+            # (serving warmup) and the KV-transfer bytes consistent with the real
+            # pool: one envelope page per layer group, not per layer.
+            token_budget_blocks = num_blocks if narrowed_layer else layer_num_blocks
+            kv_cache_per_token += bytes_of_tensor(kv_cache_by_layers[i]) / (token_budget_blocks * block_size)
 
     # Decode Context Parallel slices the KV cache along the token (sequence)
     # dimension: each device stores only ``1 / dcp_size`` of every sequence's

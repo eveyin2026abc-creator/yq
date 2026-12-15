@@ -85,6 +85,51 @@ def _(
     return torch.empty_like(x).contiguous(), torch.empty_like(x).contiguous()
 
 
+@register_tensor_cast_op("rms_norm_cast")
+def _(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float,
+    out_dtype: torch.dtype = torch.bfloat16,
+) -> torch.Tensor:
+    """RMSNorm with the cast fused into the epilogue.
+
+    Step5 normalizes the fp32 residual stream but consumes the result in the
+    activation dtype. Normalizing to fp32 and casting afterwards costs a whole
+    extra full-tensor pass; the fused kernel writes ``out_dtype`` directly.
+    """
+    return torch.empty_like(x, dtype=out_dtype).contiguous()
+
+
+@register_tensor_cast_op("residual_add_bf16")
+def _(x: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
+    """``residual + x`` with the mixed-dtype promotion done in-register.
+
+    The fp32 residual stream plus a bf16 layer output is one elementwise pass on
+    hardware; materializing ``x.float()`` first would add a full upcast pass.
+    """
+    return torch.empty_like(residual).contiguous()
+
+
+@register_tensor_cast_op("add_rms_norm_fp32_residual")
+def _(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """``_fused_add_rms_norm_cast`` with the fp32 residual stream kept as is.
+
+    Step5 keeps its residual stream in fp32 (``fp32_residual_connection``).
+    ``add_rms_norm2`` shapes both results after the low-precision activation, so
+    a caller holding an fp32 residual has to upcast the second result again --
+    a full-tensor pass the fused kernel never runs. This variant returns the
+    normalized activation in ``x``'s dtype and the updated residual in
+    ``residual``'s dtype, which is exactly the two-dtype epilogue.
+    """
+    return torch.empty_like(x).contiguous(), torch.empty_like(residual).contiguous()
+
+
 @register_tensor_cast_op("add_rms_norm_quant")
 def _(
     x: torch.Tensor,

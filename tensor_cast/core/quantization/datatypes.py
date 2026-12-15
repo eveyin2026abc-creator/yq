@@ -57,6 +57,12 @@ class QuantizeLinearAction(StrEnum):
     W4A4_MXFP = "W4A4_MXFP"
     W4A8_MXFP = "W4A8_MXFP"
     W8A8_MXFP = "W8A8_MXFP"
+    #: Keep the matched linears unquantized (BF16). Only meaningful for
+    #: ``--quantize-non-expert-linear-action``: it lets a model quantize the
+    #: routed experts while the attention / dense / shared-expert projections
+    #: stay in the checkpoint dtype, which is what a BF16 checkpoint with MXFP8
+    #: routed experts actually runs.
+    NONE = "NONE"
     HIF8 = "HIF8"
 
 

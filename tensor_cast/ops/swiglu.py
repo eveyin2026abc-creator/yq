@@ -50,6 +50,21 @@ def _(gate: torch.Tensor, up: torch.Tensor, limit: float) -> torch.Tensor:
     return torch.nn.functional.silu(gate.clamp(max=limit)) * up.clamp(min=-limit, max=limit)
 
 
+@register_tensor_cast_op("step5_swiglu")
+def _(gate: torch.Tensor, up: torch.Tensor, limit: float) -> torch.Tensor:
+    """Step5's clamped SwiGLU, which clamps the gate *after* SiLU.
+
+    Step3p7/Step5 gate the FFN with ``silu(gate).clamp(max=limit)`` and
+    ``up.clamp(-limit, limit)``, i.e. the clamp applies to the activated gate
+    rather than to its input. That is not the same expression as
+    ``clamped_swiglu`` (which clamps before SiLU and is used by DeepSeek V4 /
+    GLM5), so the two keep separate operator identities; both cost the same
+    single fused clamp + SiLU + multiply kernel.
+    """
+    _check_gate_up_shape_match(gate, up, "step5_swiglu")
+    return torch.nn.functional.silu(gate).clamp(max=limit) * up.clamp(min=-limit, max=limit)
+
+
 @register_tensor_cast_op("m3_swiglu")
 def _(gate: torch.Tensor, up: torch.Tensor, alpha: float, limit: float) -> torch.Tensor:
     """Fused M3 SwiGLU-OAI meta op.

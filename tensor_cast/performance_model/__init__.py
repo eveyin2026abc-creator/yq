@@ -85,6 +85,16 @@ def _load_custom_op():
         return False
 
 
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.init_routing_v2.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    if not get_named_args(op_invoke_info).get("fused_dispatch"):
+        return op_invoke_info.get_memory_access_properties()
+    # npu_moe_distribute_dispatch scatters every token straight into its
+    # expert-major slot, so the top-k repeat buffer never reaches HBM. The
+    # expert regroup that follows already charges that single write.
+    return OpInvokeInfo.PerformanceProperties()
+
+
 @OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.unpermute_tokens.default)
 def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
     properties = op_invoke_info.get_memory_access_properties()
@@ -794,6 +804,35 @@ def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
     if op_invoke_info.func != torch.ops.tensor_cast.rms_norm_dynamic_quant_mxfp8.default:
         vector_ops += x.numel()
     _accumulate_compute_ops(properties, x.dtype, gp_ops=vector_ops)
+    return properties
+
+
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.rms_norm_cast.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    x = op_invoke_info.args[0]
+    assert isinstance(x, torch.Tensor)
+    num_rows, row_width = _norm_rows_and_width(x)
+    properties = op_invoke_info.get_memory_access_properties()
+    _accumulate_compute_ops(properties, torch.float32, gp_ops=_rmsnorm_ops(num_rows, row_width))
+    return properties
+
+
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.residual_add_bf16.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    residual = op_invoke_info.out
+    assert isinstance(residual, torch.Tensor)
+    properties = op_invoke_info.get_memory_access_properties()
+    _accumulate_compute_ops(properties, residual.dtype, gp_ops=residual.numel())
+    return properties
+
+
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.add_rms_norm_fp32_residual.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    x = op_invoke_info.args[0]
+    assert isinstance(x, torch.Tensor)
+    num_rows, row_width = _norm_rows_and_width(x)
+    properties = op_invoke_info.get_memory_access_properties()
+    _accumulate_compute_ops(properties, torch.float32, gp_ops=_rmsnorm_ops(num_rows, row_width))
     return properties
 
 
@@ -2586,6 +2625,20 @@ def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
 @OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.clamped_swiglu.default)
 def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
     """Model clamp(gate), clamp(up), SiLU(gate), and their product."""
+    gate, up, _ = op_invoke_info.args
+    properties = op_invoke_info.get_memory_access_properties()
+    dtype = gate.dtype if gate.dtype == up.dtype else torch.float32
+    _accumulate_compute_ops(properties, dtype, gp_ops=up.numel() * 11)
+    return properties
+
+
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.step5_swiglu.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    """Model Step5's clamp(SiLU(gate)), clamp(up), and their product.
+
+    Same element count and instruction mix as ``clamped_swiglu``; only the
+    order of the gate clamp and the SiLU differs.
+    """
     gate, up, _ = op_invoke_info.args
     properties = op_invoke_info.get_memory_access_properties()
     dtype = gate.dtype if gate.dtype == up.dtype else torch.float32

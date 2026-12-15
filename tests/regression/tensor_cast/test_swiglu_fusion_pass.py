@@ -560,3 +560,101 @@ class SwiGLUFusionPassNightlyTestCase(SwiGLUFusionPassTestMixin, unittest.TestCa
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _build_step5_moe_expert_graph(limit: float = 7.0, activation: str = "step5_swiglu"):
+    """Two experts: quantized gate/up GMM, fused clamped SwiGLU, quantized down projection.
+
+    This mirrors what ``MoELayer`` produces for Step5 once the expert gate and up
+    projections are merged: the expert token split feeds one gate/up projection
+    per expert, whose halves go through the clamp-after-SiLU activation and then
+    a per-expert down projection.
+    """
+    graph = fx.Graph()
+    x = graph.placeholder("x")
+    x.meta["val"] = torch.empty((4, 8), dtype=torch.int8, device="meta")
+    weight = graph.placeholder("weight")
+    weight.meta["val"] = torch.empty((8, 8), dtype=torch.int8, device="meta")
+    weight_scale = graph.placeholder("weight_scale")
+    weight_scale.meta["val"] = torch.empty((8,), device="meta")
+    activation_scale = graph.placeholder("activation_scale")
+    activation_scale.meta["val"] = torch.empty((4, 1), device="meta")
+    down_scale = graph.placeholder("down_scale")
+    down_scale.meta["val"] = torch.empty((), device="meta")
+    gmm = graph.call_function(
+        torch.ops.tensor_cast.grouped_matmul_fp8.default,
+        args=([x], [weight], [weight_scale], [activation_scale], [None], torch.bfloat16),
+    )
+    gmm.meta["val"] = torch.empty((4, 8), dtype=torch.bfloat16, device="meta")
+    expert_split = graph.call_function(torch.ops.aten.split_with_sizes.default, args=(gmm, [2, 2], 0))
+    expert_split.meta["val"] = (
+        torch.empty((2, 8), dtype=torch.bfloat16, device="meta"),
+        torch.empty((2, 8), dtype=torch.bfloat16, device="meta"),
+    )
+    outputs = []
+    for expert_index in range(2):
+        expert_hidden = graph.call_function(operator.getitem, args=(expert_split, expert_index))
+        expert_hidden.meta["val"] = expert_split.meta["val"][expert_index]
+        gate_up_split = graph.call_function(torch.ops.aten.split_with_sizes.default, args=(expert_hidden, [4, 4], 1))
+        gate_up_split.meta["val"] = (
+            torch.empty((2, 4), dtype=torch.bfloat16, device="meta"),
+            torch.empty((2, 4), dtype=torch.bfloat16, device="meta"),
+        )
+        gate = graph.call_function(operator.getitem, args=(gate_up_split, 0))
+        gate.meta["val"] = gate_up_split.meta["val"][0]
+        up = graph.call_function(operator.getitem, args=(gate_up_split, 1))
+        up.meta["val"] = gate_up_split.meta["val"][1]
+        fused = graph.call_function(getattr(torch.ops.tensor_cast, activation).default, args=(gate, up, limit))
+        fused.meta["val"] = torch.empty((2, 4), dtype=torch.bfloat16, device="meta")
+        quantized = graph.call_function(
+            torch.ops.tensor_cast.dynamic_quantize_symmetric.default,
+            args=(fused, [-1]),
+            kwargs={"scale_dtype": torch.float32, "out_dtype": torch.int8},
+        )
+        quantized.meta["val"] = (
+            torch.empty((2, 4), dtype=torch.int8, device="meta"),
+            torch.empty((2, 1), dtype=torch.float32, device="meta"),
+        )
+        down_input = graph.call_function(operator.getitem, args=(quantized, 0))
+        down_input.meta["val"] = quantized.meta["val"][0]
+        down_input_scale = graph.call_function(operator.getitem, args=(quantized, 1))
+        down_input_scale.meta["val"] = quantized.meta["val"][1]
+        down = graph.call_function(
+            torch.ops.tensor_cast.fp8_linear.default,
+            args=(down_input, weight, down_scale, activation_scale, None, torch.bfloat16),
+        )
+        down.meta["val"] = torch.empty((2, 8), dtype=torch.bfloat16, device="meta")
+        outputs.append(down)
+    graph.output(outputs)
+    return fx.GraphModule({}, graph)
+
+
+@pytest.mark.parametrize("activation", ["swiglu", "step5_swiglu"])
+def test_sink_split_groups_gate_up_activation_and_down_projection(activation):
+    """A fused gate/up activation lets every expert share one down projection.
+
+    Step5 clamps *after* SiLU, so it needs its own operator; it must group exactly
+    like the plain ``swiglu`` it replaces in the graph, otherwise each expert keeps
+    a private down projection.
+    """
+    graph_module = SinkSplitPass()(_build_step5_moe_expert_graph(limit=7.0, activation=activation))
+    graph_module = GroupedMatmulSwigluPass()(graph_module)
+    nodes = [node for node in graph_module.graph.nodes if node.op == "call_function"]
+    targets = [node.target for node in nodes]
+
+    # Two grouped matmuls: the gate/up projection plus the shared down projection.
+    grouped = targets.count(torch.ops.tensor_cast.grouped_matmul_fp8.default)
+    grouped_swiglu = targets.count(torch.ops.tensor_cast.grouped_matmul_fp8_swiglu.default)
+    assert grouped + grouped_swiglu == 2
+    assert torch.ops.tensor_cast.fp8_linear.default not in targets
+    assert torch.ops.tensor_cast.silu.default not in targets
+    assert torch.ops.aten.clamp_max.default not in targets
+    if activation == "swiglu":
+        # The plain SwiGLU is absorbed by the grouped-matmul SwiGLU pass.
+        assert grouped_swiglu == 1
+    else:
+        # No grouped clamped-SwiGLU kernel exists, so the activation stays a
+        # separate fused op and must keep the checkpoint's clamp limit.
+        assert grouped == 2
+        fused = next(node for node in nodes if node.target == torch.ops.tensor_cast.step5_swiglu.default)
+        assert fused.args[2] == 7.0

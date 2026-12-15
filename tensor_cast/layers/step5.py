@@ -37,12 +37,67 @@ from transformers.models.step3p7.modeling_step3p7 import (
 from .parallel_linear import ColumnParallelLinear
 
 
+def step5_layer_type(config, layer_idx: int) -> str:
+    """Attention type of a main-stack or appended MTP layer.
+
+    ``config.layer_types`` covers the main stack only after the HF config splits
+    the padded hub list; the trailing MTP entries live in ``mtp_layer_types``.
+    MTP blocks are still built at their absolute index (``num_hidden_layers + k``)
+    so the cache and rope lookups land on the same layer index as the checkpoint.
+    """
+    layer_types = getattr(config, "layer_types", None) or []
+    if 0 <= layer_idx < len(layer_types):
+        return layer_types[layer_idx]
+    mtp_layer_types = getattr(config, "mtp_layer_types", None) or []
+    mtp_idx = layer_idx - int(getattr(config, "num_hidden_layers", 0) or 0)
+    if 0 <= mtp_idx < len(mtp_layer_types):
+        return mtp_layer_types[mtp_idx]
+    if layer_types:
+        return layer_types[-1]
+    return "full_attention"
+
+
+def step5_layer_config(config, layer_idx: int):
+    """Resolve the per-layer config view used to build one decoder block.
+
+    ``config.per_layer_config`` is bounded by ``num_hidden_layers`` (heterogeneous
+    per-layer overrides describe the main stack only), so an MTP block must borrow
+    the override of a main-stack layer with the same declared attention type.
+    Step5's sliding layers share one override, which is exactly the MTP type.
+
+    The borrowed view is then padded up to the absolute MTP index for every list
+    the upstream layer indexes directly (``layer_types`` and the swiglu bounds),
+    so a checkpoint that declares no MTP tail still reaches the adapter's own
+    "no native MTP layers" error instead of an opaque IndexError.
+    """
+    main_layers = int(getattr(config, "num_hidden_layers", 0) or 0)
+    if 0 <= layer_idx < main_layers:
+        return config.per_layer_config[layer_idx]
+    layer_types = getattr(config, "layer_types", None) or []
+    wanted = step5_layer_type(config, layer_idx)
+    if wanted in layer_types:
+        layer_config = copy.copy(config.per_layer_config[layer_types.index(wanted)])
+    elif main_layers:
+        layer_config = copy.copy(config.per_layer_config[0])
+    else:
+        layer_config = copy.copy(config)
+    view_types = getattr(layer_config, "layer_types", None)
+    if isinstance(view_types, list) and len(view_types) <= layer_idx:
+        layer_config.layer_types = list(view_types) + [wanted] * (layer_idx + 1 - len(view_types))
+    for field in ("swiglu_limits", "swiglu_limits_shared"):
+        values = getattr(layer_config, field, None)
+        if isinstance(values, list) and len(values) <= layer_idx:
+            filler = ([values[-1]] if values else [7.0]) * (layer_idx + 1 - len(values))
+            setattr(layer_config, field, list(values) + filler)
+    return layer_config
+
+
 class Step5Attention(Step3p7Attention):
     def __init__(self, config, layer_idx):
-        super().__init__(config.per_layer_config[layer_idx], layer_idx)
+        super().__init__(step5_layer_config(config, layer_idx), layer_idx)
         self.config = config
         sparse = config.sparse_config or {}
-        self.is_sparse_layer = bool(sparse.get("enabled", False)) and config.layer_types[layer_idx] in sparse.get(
+        self.is_sparse_layer = bool(sparse.get("enabled", False)) and step5_layer_type(config, layer_idx) in sparse.get(
             "apply_to_layer_types", ["full_attention"]
         )
         self.proxy_dim = sparse.get("proxy_dim", 256)
@@ -94,13 +149,18 @@ class Step5Attention(Step3p7Attention):
             raise ValueError("Step5 requires TensorCast attention metadata (simulation only)")
         shape = hidden_states.shape[:-1]
         tokens = hidden_states.numel() // hidden_states.shape[-1]
-        query = self.q_norm(self.q_proj(hidden_states).reshape(tokens, -1, self.head_dim))
-        key = self.k_norm(self.k_proj(hidden_states).reshape(tokens, -1, self.head_dim))
+        query = self.q_proj(hidden_states).reshape(tokens, -1, self.head_dim)
+        key = self.k_proj(hidden_states).reshape(tokens, -1, self.head_dim)
         value = self.v_proj(hidden_states).reshape_as(key)
         cos, sin = position_embeddings
         rotary_dim = cos.shape[-1]
         cos_sin = torch.cat((cos.reshape(-1, rotary_dim), sin.reshape(-1, rotary_dim)), dim=-1)
-        query, key = torch.ops.tensor_cast.fused_rope(query, key, cos_sin, rotary_dim, True)
+        # The deployment fuses the qkv split, q/k RMSNorm and RoPE into one
+        # kernel (`_split_qkv_norm_rope_192_kernel`); the same fusion is what
+        # HuggingFace uses on CUDA.
+        query, key, value = torch.ops.tensor_cast.step5_qkv_norm_rope(
+            query, key, value, self.q_norm.weight, self.k_norm.weight, cos_sin, rotary_dim
+        )
         cache = (kwargs.get("kv_cache_by_layers") or {}).get(self.layer_idx)
         if cache is None:
             raise ValueError("Step5 requires a paged KV cache")
@@ -119,7 +179,7 @@ class Step5Attention(Step3p7Attention):
                 raise ValueError("Step5 sparse attention requires position_ids for indexer RoPE")
             # A 32-dimensional frequency basis is not a slice of the 64-dimensional main RoPE.
             index_cos, index_sin = self.index_rotary_emb(
-                hidden_states, position_ids, self.config.layer_types[self.layer_idx]
+                hidden_states, position_ids, step5_layer_type(self.config, self.layer_idx)
             )
             index_cos_sin = torch.cat((index_cos, index_sin), -1)
             iq, ik = torch.ops.tensor_cast.fused_rope(
@@ -130,6 +190,18 @@ class Step5Attention(Step3p7Attention):
             index_cache = (kwargs.get("indexer_cache_by_layers") or {}).get(self.layer_idx)
             if index_cache is None:
                 raise ValueError("Step5 sparse attention requires its summary/pending cache")
+            # Region-summary maintenance is a separate pass from the score GEMM.
+            index_cache = torch.ops.tensor_cast.step5_indexer_state(
+                iq,
+                ik,
+                iz,
+                index_cache,
+                seqs,
+                queries,
+                self.topk,
+                self.region_size,
+                key.shape[1],
+            )
             selected = torch.ops.tensor_cast.step5_indexer(
                 iq,
                 ik,

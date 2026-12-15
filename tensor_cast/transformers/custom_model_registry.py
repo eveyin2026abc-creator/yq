@@ -166,6 +166,12 @@ class ModelProfile:
     # By default, route() runs before the token-domain transform.
     moe_route_after_dp_transform: bool = False
 
+    # Charge the MoE token exchange as Ascend ``MoeDistributeDispatch``/``Combine``
+    # instead of the generic vLLM ``init_routing -> permute -> quant -> ... ->
+    # unpermute -> mul -> sum`` decomposition. See ``MoEConfig.fused_distribute_comm``.
+    # Off by default so every other model keeps its current graph and timings.
+    moe_fused_distribute_comm: bool = False
+
     # Indicates if the MoE gate/router returns *raw, unprocessed logits*.
     #
     # Logic for setting this field:
@@ -234,6 +240,20 @@ class ModelProfile:
     # Python type used to dynamically instantiate a custom expert module.
     # Use this if the standard MLP structure does not fit the model's expert architecture.
     custom_expert_module_type: Optional[Type["torch.nn.Module"]] = MoeExpertMLP
+
+    # Per-layer paged-KV capacity policy (see ``tensor_cast/core/kv_capacity.py``).
+    #
+    # ``None``/"full": every layer's paged cache is sized from the request's full
+    #   history, i.e. the historical behaviour. Leave unset unless the model is
+    #   hybrid (``layer_types`` mixes ``sliding_attention`` and ``full_attention``).
+    # "hybrid_window": sliding-window layers are charged ``sliding_window`` tokens
+    #   per request instead of the whole context, matching how a real serving
+    #   stack recycles their pages. Only the KV byte account changes; operator
+    #   time models and the indexer summary cache are unaffected.
+    #
+    # Set it only when the engine's own KV planner charges layers per group;
+    # otherwise the simulation would under-estimate the pool.
+    kv_capacity_policy: Optional[str] = None
 
     # Identifier for the model family, grouping related architectures for unified processing.
     # Example: "llama" family might include "llama", "baichuan", "yi".
@@ -351,6 +371,7 @@ class ModelProfile:
             host_external_shared_experts=host_external_shared,
             num_experts_key=self.moe_num_experts_key,
             route_after_dp_transform=self.moe_route_after_dp_transform,
+            fused_distribute_comm=self.moe_fused_distribute_comm,
         )
 
     def build_mtp_config(self, num_mtp_layers: int) -> Optional[MtpConfig]:

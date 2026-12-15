@@ -875,3 +875,42 @@ class A5:
         comm_grid=Interconnect.POD_1K,
         static_cost=STATIC_COST,
     )
+
+from tensor_cast.device import CommGrid, DeviceProfile, InterconnectTopology, StaticCost
+from tensor_cast.utils import DTYPE_FP8
+
+_STATIC_COST = StaticCost(mma_op_cost_s=5 * 1e-6, gp_op_cost_s=2 * 1e-6, comm_op_cost_s=10 * 1e-6)
+
+INTERCONNECT_NVLINK_IB = CommGrid(
+    grid=torch.arange(128 * 8).reshape(128, 8),
+    topologies={
+        0: InterconnectTopology(bandwidth_bytes_ps=50 * 1e9, latency_s=1.0 * 1e-6, comm_efficiency=0.7),
+        1: InterconnectTopology(bandwidth_bytes_ps=450 * 1e9, latency_s=1.0 * 1e-6, comm_efficiency=0.7),
+    },
+)
+
+NVIDIA_H200_989T_141G = DeviceProfile(
+    name="NVIDIA_H200_989T_141G",
+    vendor="NVIDIA",
+    mma_ops={
+        torch.float32: 495 * 1e12,
+        torch.bfloat16: 989.5 * 1e12,
+        torch.half: 989.5 * 1e12,
+        torch.int8: 1979.0 * 1e12,
+        DTYPE_FP8: 1979.0 * 1e12,
+    },
+    gp_ops={
+        torch.float32: 67.0 * 1e12,
+        torch.bfloat16: 134 * 1e12,
+        torch.half: 134 * 1e12,
+    },
+    memory_size_bytes=141 * (1024**3),
+    memory_bandwidth_bytes_ps=4.8 * 1e12,
+    compute_efficiency=0.7,
+    memory_efficiency=0.75,
+    host_bandwidth_bytes_ps=64 * 1e9,
+    host_latency_s=5e-6,
+    host_transfer_efficiency=0.8,
+    comm_grid=INTERCONNECT_NVLINK_IB,
+    static_cost=_STATIC_COST,
+)

@@ -521,6 +521,30 @@ class MoEConfig:
     to avoid routing on tokens that will be discarded by DP slicing."""
     dispatch_with_quant: bool = False
     """Ascend V4 W8A8 EP sends per-token scales and INT8 activations separately."""
+    input_is_sequence_parallel: bool = False
+    """The caller already hands the MoE block its FlashComm1 sequence shard.
+
+    vLLM-Ascend's ``Step5MoEBlock.forward`` skips its own ``sp_shard`` when the
+    decoder layer already reduce-scattered the activation
+    (``input_is_sequence_parallel=True``). The same applies here: the generic
+    DP-domain wrapper must neither slice the shard again nor all-gather it back.
+    """
+    fused_distribute_comm: bool = False
+    """Model the MoE exchange as Ascend ``MoeDistributeDispatch``/``Combine``.
+
+    The generic vLLM decomposition materialises three blocks that the fused
+    Ascend kernels never write: ``init_routing_v2``'s top-k repeat buffer, the
+    expert-regroup copy of ``rearrange_token_by_expert``, and the
+    ``[tokens, top_k, hidden]`` expanded block that
+    ``unpermute_tokens -> mul -> sum`` builds on the way back.
+
+    * dispatch: the kernel writes every received token straight into its
+      expert-major slot, so the repeat buffer is not materialised (the regroup
+      that follows stays as the single write).
+    * combine: one kernel unpermutes, scales by the routing weight and reduces
+      the top-k, so ``unpermute_tokens(..., probs=...)`` replaces
+      ``unpermute_tokens -> broadcast mul -> top-k sum``.
+    """
     swiglu_limit: Optional[float] = None
     """Checkpoint clamp scalar for the fused expert activation, when specified."""
 

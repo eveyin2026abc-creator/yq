@@ -21,16 +21,21 @@ model-side marking (see ``layers/internal.py``):
 
 1. collect lane regions from the ``_internal_mark_lane_begin/end`` pair, merging
    nested markers into the outermost region;
-2. split the region into 4~5 stages by operator *class* and position;
-3. locate the anchors that decide how early each stage may start;
-4. pick a mode (``staged`` / ``whole``) and lower each stage with one
-   ``_internal_wait_and_bind`` + one ``_internal_record``;
-5. emit one ``_internal_spill`` per stage that has an overlap window, so a stage
-   longer than its window serializes the routed branch instead of silently
-   over-claiming parallelism.
+2. lower the region in ``whole`` mode: the whole branch becomes one concurrent
+   block bound to the lane stream, so no anchor is needed and no stage can wait
+   on the routed branch that produced its own input;
+3. optionally -- ``force_mode="staged"`` -- split the block into 4~5 stages by
+   operator *class* and position, locate the anchors that decide how early each
+   stage may start, and lower each stage with one ``_internal_wait_and_bind`` +
+   one ``_internal_record`` plus one ``_internal_spill`` for its overlap window.
+   That finer mode is opt-in: its per-stage anchors make a stage wait on the
+   routed branch, and on a deep stack those waits feed back into their own
+   window and the runtime spill fixpoint diverges (issue #659).
 
-The pass never estimates time and never removes, relocates or replaces a compute
-op. Design: RFC Ascend/msmodeling#584.
+``whole`` is therefore the default, and it is what the traditional
+``--compilation-config multistream_overlap_shared_expert`` selects for every
+model. The pass never estimates time and never removes, relocates or replaces a
+compute op. Design: RFC Ascend/msmodeling#584.
 """
 
 import dataclasses
@@ -92,11 +97,19 @@ _GEMM_TARGETS = _targets(
     ("tensor_cast", "grouped_matmul_quant_swiglu"),
     ("tensor_cast", "grouped_matmul_mxfp8"),
     ("tensor_cast", "grouped_matmul_mxfp8_swiglu_quant"),
+    # Mixed-precision MXFP8 grouped GEMM (Step5-style routed experts). Without
+    # this the routed side has no Cube landing point next to the shared-expert
+    # lane, so every spill falls back to the join point and the wait loop has no
+    # usable fixed point on those graphs.
+    ("tensor_cast", "grouped_matmul_fp8"),
 )
 
 _ACTIVATION_TARGETS = _targets(
     ("tensor_cast", "swiglu"),
     ("tensor_cast", "clamped_swiglu"),
+    # Step5 clamps after SiLU; the op is Step5-only, so this only classifies the
+    # activation stage of a Step5 MoE layer.
+    ("tensor_cast", "step5_swiglu"),
     ("aten", "silu"),
     ("aten", "gelu"),
     ("aten", "relu"),
@@ -122,6 +135,7 @@ _VECTOR_LIKE_TARGETS = _targets(
     ("tensor_cast", "unpermute_tokens"),
     ("tensor_cast", "moe_gating_top_k"),
     ("tensor_cast", "moe_gating_top_k_softmax"),
+    ("tensor_cast", "moe_gating_top_k_sigmoid"),
     ("tensor_cast", "moe_gating_top_k_hash"),
     ("aten", "topk"),
     ("aten", "sort"),
@@ -205,10 +219,14 @@ class SharedExpertLanePass(TensorCastGraphModulePass):
 
         graph = gm.graph
         nodes_in_order = list(graph.nodes)
-        if self._has_dispatch_ffn_combine(nodes_in_order) and not cfg.allow_with_dfc:
+        # ``whole`` mode lowers one anchor-free concurrent block, so a fused
+        # routing op cannot disturb it: the only reason to yield to
+        # dispatch_ffn_combine is the per-stage anchor chain of ``staged`` mode.
+        if self._has_dispatch_ffn_combine(nodes_in_order) and not (cfg.allow_with_dfc or cfg.force_mode == "whole"):
             logger.warning(
                 "multistream_overlap_shared_expert disabled: dispatch_ffn_combine fusion detected. "
-                "Set allow_with_dfc=True to keep this feature (stage 3 then falls back to A_tail)."
+                "Set allow_with_dfc=True to keep this feature (stage 3 then falls back to A_tail), "
+                "or force_mode=whole, which needs no router anchor."
             )
             return gm
 
@@ -542,15 +560,24 @@ class SharedExpertLanePass(TensorCastGraphModulePass):
     # ------------------------------------------------------------------- modes
     @staticmethod
     def _select_mode(anchors: _Anchors, force_mode: Optional[str]) -> Optional[str]:
-        if force_mode is not None:
-            if force_mode in ("staged", "whole"):
-                logger.info("shared-expert lane: force_mode=%s", force_mode)
-                return force_mode
-            logger.warning("Unknown force_mode=%r ignored; falling back to auto.", force_mode)
-        if anchors.A_up is None:
-            logger.info("shared-expert lane: router-output anchor missing; using whole-region overlap.")
-            return "whole"
-        return "staged"
+        """Pick the lowering; ``whole`` unless the finer split is asked for.
+
+        ``whole`` needs no anchors: one concurrent block hides the shared branch
+        behind the routed one, which is the coarse overlap the feature promises.
+        ``staged`` splits the block into per-class stages and therefore has to
+        anchor each stage on the routed branch; on a deep stack those waits feed
+        back into their own windows and the runtime spill fixpoint diverges
+        (issue #659), so the split stays behind ``force_mode``.
+        """
+        if force_mode == "staged":
+            if anchors.A_up is None:
+                logger.info("shared-expert lane: router-output anchor missing; using whole-region overlap.")
+                return "whole"
+            logger.info("shared-expert lane: force_mode=staged")
+            return "staged"
+        if force_mode not in (None, "whole"):
+            logger.warning("Unknown force_mode=%r ignored; using whole-region overlap.", force_mode)
+        return "whole"
 
     @staticmethod
     def _anchor_name_for(kind: str, anchors: _Anchors, mode: str) -> str:

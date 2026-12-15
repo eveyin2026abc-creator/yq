@@ -176,6 +176,10 @@ tensor_cast/transformers/builtin_model/<model_type>.py
 - 不写空 override。
 - 不写默认 `None` 字段。
 - 除非已评审代码路径确实需要，否则不写默认 `moe_num_experts_key="num_experts"`。
+- 混合注意力模型（`text_config.layer_types` 同时含 `sliding_attention` 与 `full_attention`）按需设置
+  `kv_capacity_policy="hybrid_window"`：滑窗层的分页 KV 按 `sliding_window` 计费，而不是按整段上下文，
+  与真实 serving 的按层分组 KV 池一致（实现见 `tensor_cast/core/kv_capacity.py`）。**仅当引擎侧确实按层
+  分组管理 KV 时才设置**，否则会低估显存；纯全注意力模型保持默认（不写该字段）。
 
 Profile 示例：
 

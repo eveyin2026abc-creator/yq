@@ -60,6 +60,14 @@ _COMPILATION_CONFIG_MAP: dict[str, str] = {
 }
 
 
+def _set_dotted(root: object, path: str, value) -> None:
+    segments = path.split(".")
+    obj = root
+    for seg in segments[:-1]:
+        obj = getattr(obj, seg)
+    setattr(obj, segments[-1], value)
+
+
 def apply_compilation_config(
     compilation_config: Optional[Iterable[str]],
     root: object = config,
@@ -86,9 +94,5 @@ def apply_compilation_config(
             f"Unknown --compilation-config option(s): {sorted(unknown)}. Valid options: {COMPILATION_CONFIG_OPTIONS}"
         )
     for opt, path in _COMPILATION_CONFIG_MAP.items():
-        segments = path.split(".")
-        obj = root
-        for seg in segments[:-1]:
-            obj = getattr(obj, seg)
-        setattr(obj, segments[-1], opt in selected)
+        _set_dotted(root, path, opt in selected)
     logger.debug("apply_compilation_config: applied=%s", sorted(selected))
