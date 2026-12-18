@@ -1,0 +1,38 @@
+{
+  "date": "2026-12-19",
+  "today": "2026-12-19",
+  "runs": [
+    {
+      "log": "nightly-master-20261219-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-19",
+      "started": "2026-12-19 04:00",
+      "exit_code": 1,
+      "passed": 13482,
+      "failed": 1,
+      "errors": 0,
+      "duration_sec": 3824,
+      "coverage": {
+        "gate": "passed",
+        "line": 86.0,
+        "branch": 77.8
+      },
+      "failures": [
+        {
+          "node_id": "tests/regression/web_ui/test_ui_props.py::TestGetValidatorUI::test_get_validator_ui_video_generate_parallel_contract",
+          "status": "Root cause found",
+          "commit": "3ebc97d5d",
+          "author": "ascend-robot",
+          "subject": "fix(video_generate): 校验最小空间尺寸，避免 0 元素 reshape 崩溃",
+          "error": "AssertionError: assert {'cfgParallelRequiresUseCfg', 'minSpatialSize', 'linearQuantMma', 'blockSparseAttentionRejectsAttentionQuantization', 'numDevicesMatchesUlyssesSize'} == {'linearQuantMma', 'cfgParallelRequiresUseCfg', 'blockSparseAttentionRejectsAttentionQuantization', 'numDevicesMatchesUlyssesSize'}"
+        }
+      ],
+      "commit": "95a2563e4",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
+    }
+  ]
+}
