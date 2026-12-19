@@ -80,26 +80,12 @@ MindStudio Modeling 26.3.0 是面向昇腾 AI 处理器的推理性能仿真与�
 
 | 序号 | 贡献者 | 贡献内容 | 关联 PR |
 | --- | --- | --- | --- |
-| 1 | lutean | DeepSeek-V4.1-Flash 仿真 | [!890](https://gitcode.com/Ascend/msmodeling/merge_requests/890) |
-| 2 | yuyinkai1 | Qwen3.8-Flash-Next 适配 | [!1032](https://gitcode.com/Ascend/msmodeling/merge_requests/1032) |
-| 3 | mjsz11 | Step 5 Preview 适配，以及容量规划 Prefill QPS 回退修复 | [!1018](https://gitcode.com/Ascend/msmodeling/merge_requests/1018)、[!1221](https://gitcode.com/Ascend/msmodeling/merge_requests/1221) |
-| 4 | hanxinlong1999 | KV Cache 卸载与 Bailing V3 VL | [!784](https://gitcode.com/Ascend/msmodeling/merge_requests/784)、[!1027](https://gitcode.com/Ascend/msmodeling/merge_requests/1027) |
+| 1 | mjsz11 | Step 5 Preview 适配，以及容量规划 Prefill QPS 回退修复 | [!1018](https://gitcode.com/Ascend/msmodeling/merge_requests/1018)、[!1221](https://gitcode.com/Ascend/msmodeling/merge_requests/1221) |
+| 2 | liu977803265 | PD 分离远程寻优环境变量与 ATB 运行环境 | [!1084](https://gitcode.com/Ascend/msmodeling/merge_requests/1084) |
+| 3 | Secluded_Ocean | 实测算子数据库整理与单算子 replay 补齐 | [!989](https://gitcode.com/Ascend/msmodeling/merge_requests/989)、[!1005](https://gitcode.com/Ascend/msmodeling/merge_requests/1005) |
+| 4 | zhenyu_zhang | DeepSeek V4 wo_b 量化对齐 | [!864](https://gitcode.com/Ascend/msmodeling/merge_requests/864) |
 | 5 | Hudingyi | 容量规划、Bailing V3 VL 服务化仿真，以及 Kimi-K3 非法 MLA TP 修复 | [!927](https://gitcode.com/Ascend/msmodeling/merge_requests/927)、[!1053](https://gitcode.com/Ascend/msmodeling/merge_requests/1053)、[!1233](https://gitcode.com/Ascend/msmodeling/merge_requests/1233) |
-| 6 | weixin_43113933 | MiniMax M3.1 适配 | [!1126](https://gitcode.com/Ascend/msmodeling/merge_requests/1126) |
-| 7 | hepeixian | HIF8 量化与 DeepSeek V4 实测数据 | [!1044](https://gitcode.com/Ascend/msmodeling/merge_requests/1044)、[!1070](https://gitcode.com/Ascend/msmodeling/merge_requests/1070)、[!1130](https://gitcode.com/Ascend/msmodeling/merge_requests/1130) |
-| 8 | jhon-117 | 共享专家多流重叠 | [!1090](https://gitcode.com/Ascend/msmodeling/merge_requests/1090) |
-| 9 | ChenHuiwen | 显存分项与峰值计算 | [!1097](https://gitcode.com/Ascend/msmodeling/merge_requests/1097) |
-| 10 | Layabout__ | 无 NPU 模板图获取与复用 | [!1030](https://gitcode.com/Ascend/msmodeling/merge_requests/1030) |
-| 11 | jia_ya_nan | Kimi-K3 模板图、模板身份匹配，以及移除 Gradio 依赖 | [!1118](https://gitcode.com/Ascend/msmodeling/merge_requests/1118)、[!1181](https://gitcode.com/Ascend/msmodeling/merge_requests/1181)、[!848](https://gitcode.com/Ascend/msmodeling/merge_requests/848) |
-| 12 | zwt__ | Benchmark 模式、多 case 组合上限，以及单候选编译失败跳过 | [!1046](https://gitcode.com/Ascend/msmodeling/merge_requests/1046)、[!1260](https://gitcode.com/Ascend/msmodeling/merge_requests/1260)、[!1329](https://gitcode.com/Ascend/msmodeling/merge_requests/1329) |
-| 13 | minghang_c | 吞吐寻优最大并发限制 | [!1017](https://gitcode.com/Ascend/msmodeling/merge_requests/1017) |
-| 14 | zhenghaojie | 实测算子扩样 Skill | [!1115](https://gitcode.com/Ascend/msmodeling/merge_requests/1115) |
-| 15 | wangshen001 | Kimi K3 实测算子接入与缩层缓存修复 | [!1120](https://gitcode.com/Ascend/msmodeling/merge_requests/1120)、[!1207](https://gitcode.com/Ascend/msmodeling/merge_requests/1207) |
-| 16 | zhenyu_zhang | DeepSeek V4 wo_b 量化对齐 | [!864](https://gitcode.com/Ascend/msmodeling/merge_requests/864) |
-| 17 | wendellX | 多机混部与多机 PD 分离 Agent 寻优 | [!998](https://gitcode.com/Ascend/msmodeling/merge_requests/998)、[!1037](https://gitcode.com/Ascend/msmodeling/merge_requests/1037) |
-| 18 | tt0cool | PD 配比自动锁搜、AISBench Auto 与 PD 搜索预算修复 | [!1088](https://gitcode.com/Ascend/msmodeling/merge_requests/1088)、[!1152](https://gitcode.com/Ascend/msmodeling/merge_requests/1152)、[!1273](https://gitcode.com/Ascend/msmodeling/merge_requests/1273) |
-| 19 | Gxiaoguai | Agent 并发扫描与 SLO 定档 | [!1077](https://gitcode.com/Ascend/msmodeling/merge_requests/1077) |
-| 20 | hid10008085 | 重采集时保留 search_space | [!1275](https://gitcode.com/Ascend/msmodeling/merge_requests/1275) |
-| 21 | Secluded_Ocean | 实测算子数据库整理与单算子 replay 补齐 | [!989](https://gitcode.com/Ascend/msmodeling/merge_requests/989)、[!1005](https://gitcode.com/Ascend/msmodeling/merge_requests/1005) |
-| 22 | stormchasingg | Ling 模型权重校准，以及 M-RoPE 与 KDA 校准 | [!1064](https://gitcode.com/Ascend/msmodeling/merge_requests/1064)、[!1124](https://gitcode.com/Ascend/msmodeling/merge_requests/1124) |
-| 23 | liu977803265 | PD 分离远程寻优环境变量与 ATB 运行环境 | [!1084](https://gitcode.com/Ascend/msmodeling/merge_requests/1084) |
+| 6 | stormchasingg | Ling 模型权重校准，以及 M-RoPE 与 KDA 校准 | [!1064](https://gitcode.com/Ascend/msmodeling/merge_requests/1064)、[!1124](https://gitcode.com/Ascend/msmodeling/merge_requests/1124) |
+| 7 | lutean | DeepSeek-V4.1-Flash 仿真 | [!890](https://gitcode.com/Ascend/msmodeling/merge_requests/890) |
+| 8 | hanxinlong1999 | KV Cache 卸载与 Bailing V3 VL | [!784](https://gitcode.com/Ascend/msmodeling/merge_requests/784)、[!1027](https://gitcode.com/Ascend/msmodeling/merge_requests/1027) |
+| 9 | hepeixian | HIF8 量化与 DeepSeek V4 实测数据 | [!1044](https://gitcode.com/Ascend/msmodeling/merge_requests/1044)、[!1070](https://gitcode.com/Ascend/msmodeling/merge_requests/1070)、[!1130](https://gitcode.com/Ascend/msmodeling/merge_requests/1130) |
