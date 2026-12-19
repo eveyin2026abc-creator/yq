@@ -411,6 +411,11 @@
       "commit": "fc4a8e406",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261220-0600.log": {
+      "commit": "11a53cd8a",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
