@@ -1,0 +1,62 @@
+{
+  "date": "2026-12-22",
+  "today": "2026-12-22",
+  "runs": [
+    {
+      "log": "nightly-master-20261222-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-22",
+      "started": "2026-12-22 04:00",
+      "exit_code": 1,
+      "passed": 13542,
+      "failed": 4,
+      "errors": 0,
+      "duration_sec": 3879,
+      "coverage": {
+        "gate": "passed",
+        "line": 86.0,
+        "branch": 78.0
+      },
+      "failures": [
+        {
+          "node_id": "tests/regression/tensor_cast/test_minimax_m31_dspark.py::test_compiled_gemma_residual_preserves_batch_axis[True]",
+          "status": "Not reproduced",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AttributeError: torch._dynamo.config.accumulated_recompile_limit does not exist"
+        },
+        {
+          "node_id": "tests/regression/tensor_cast/test_minimax_m31_dspark.py::test_compiled_tp_draft_residual_restores_batch_sequence_shape[1]",
+          "status": "Not reproduced",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AttributeError: torch._dynamo.config.accumulated_recompile_limit does not exist"
+        },
+        {
+          "node_id": "tests/regression/tensor_cast/test_minimax_m31_dspark.py::test_compiled_tp_draft_residual_restores_batch_sequence_shape[2]",
+          "status": "Not reproduced",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AttributeError: torch._dynamo.config.accumulated_recompile_limit does not exist"
+        },
+        {
+          "node_id": "tests/regression/tensor_cast/test_minimax_m31_dspark.py::test_compiled_gemma_residual_preserves_batch_axis[False]",
+          "status": "Not reproduced",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "AttributeError: torch._dynamo.config.accumulated_recompile_limit does not exist"
+        }
+      ],
+      "commit": "95d0f0008",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
+    }
+  ]
+}
