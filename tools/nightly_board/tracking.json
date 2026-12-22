@@ -436,6 +436,11 @@
       "commit": "0c59013b9",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-master-20261223-0400.log": {
+      "commit": "58fbf8f16",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
