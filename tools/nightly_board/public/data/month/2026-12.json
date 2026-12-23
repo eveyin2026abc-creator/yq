@@ -401,10 +401,15 @@
           "branch": "master",
           "status": "fail",
           "failed": 8
+        },
+        {
+          "branch": "26.3.0",
+          "status": "fail",
+          "failed": 1
         }
       ],
-      "runs": 1,
-      "failed": 8
+      "runs": 2,
+      "failed": 9
     }
   }
 }
