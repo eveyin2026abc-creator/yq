@@ -1,0 +1,115 @@
+{
+  "date": "2026-12-24",
+  "today": "2026-12-24",
+  "runs": [
+    {
+      "log": "nightly-master-20261224-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2026-12-24",
+      "started": "2026-12-24 04:00",
+      "exit_code": 3,
+      "passed": 13635,
+      "failed": 8,
+      "errors": 0,
+      "duration_sec": 3935,
+      "coverage": {
+        "gate": "passed",
+        "line": 86.0,
+        "branch": 78.1
+      },
+      "failures": [
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_19_qwen3_5_27b_1080_decode",
+          "status": "Root cause found",
+          "commit": "c2c6eca13",
+          "author": "hanxinlong1999",
+          "subject": "fix(tensorcast): 对齐 Qwen3.5 融合算子建模并支持 collective 固定时延校准",
+          "error": "AssertionError:"
+        },
+        {
+          "node_id": "tests/regression/tensor_cast/test_kimi_k25.py::TestKimiK25::test_kimi_k25_text_only_generation",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "ModuleNotFoundError: No module named 'transformers_modules.kimi_k2_5'",
+          "first_seen_date": "2026-11-04",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/tensor_cast/test_kimi_k25.py::TestKimiK25::test_kimi_k25_vision_language_decode_with_mtp",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "ModuleNotFoundError: No module named 'transformers_modules.kimi_k2_5'",
+          "first_seen_date": "2026-11-04",
+          "repeat_kind": "historical"
+        },
+        {
+          "node_id": "tests/regression/tensor_cast/test_kimi_k25.py::TestKimiK25::test_kimi_k25_vision_language_generation",
+          "status": "Needs follow-up",
+          "commit": "",
+          "author": "",
+          "subject": "",
+          "error": "ModuleNotFoundError: No module named 'transformers_modules.kimi_k2_5'"
+        },
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_20_qwen3_5_27b_1610_decode",
+          "status": "Root cause found",
+          "commit": "c2c6eca13",
+          "author": "hanxinlong1999",
+          "subject": "fix(tensorcast): 对齐 Qwen3.5 融合算子建模并支持 collective 固定时延校准",
+          "error": "AssertionError:"
+        },
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_22_qwen3_5_27b_3515_decode",
+          "status": "Root cause found",
+          "commit": "c2c6eca13",
+          "author": "hanxinlong1999",
+          "subject": "fix(tensorcast): 对齐 Qwen3.5 融合算子建模并支持 collective 固定时延校准",
+          "error": "AssertionError:"
+        },
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_23_qwen3_5_27b_3515_prefill",
+          "status": "Root cause found",
+          "commit": "c2c6eca13",
+          "author": "hanxinlong1999",
+          "subject": "fix(tensorcast): 对齐 Qwen3.5 融合算子建模并支持 collective 固定时延校准",
+          "error": "AssertionError:"
+        },
+        {
+          "node_id": "tests/benchmark/models/test_model_regression.py::TestPerformanceRegression::test_performance_regression_21_qwen3_5_27b_1610_prefill",
+          "status": "Root cause found",
+          "commit": "c2c6eca13",
+          "author": "hanxinlong1999",
+          "subject": "fix(tensorcast): 对齐 Qwen3.5 融合算子建模并支持 collective 固定时延校准",
+          "error": "AssertionError:"
+        }
+      ],
+      "commit": "eb20bed7e",
+      "ci_miss_reason": "",
+      "issue_numbers": [
+        596
+      ],
+      "issues": [
+        {
+          "number": 596,
+          "state": "closed",
+          "closed": true,
+          "title": "Nightly: Kimi-K2.5 类补丁在同一 worker 内被冲掉后不再重打，3 个用例失败",
+          "html_url": "https://gitcode.com/Ascend/msmodeling/issues/596",
+          "assignees": [
+            "wangshen001"
+          ],
+          "created_at": "2026-11-04 10:55",
+          "error": "",
+          "first_seen_date": "2026-11-04",
+          "repeat_kind": "historical"
+        }
+      ],
+      "loop": "已闭环"
+    }
+  ]
+}
