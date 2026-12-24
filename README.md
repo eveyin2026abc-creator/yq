@@ -50,7 +50,7 @@
 <details>
 <summary><b>Qwen 系列</b></summary>
 
-🔹 [2026.10.29] msModeling 新增 **Qwen3.8-Flash-Next** 模型支持（需 Transformers ≥ 5.16）<br>
+🔹 [2026.10.29] msModeling 新增 **Qwen3.8-Flash-Next** 模型支持（需安装 `transformers>=5.16.0,<5.17.0`）<br>
 🔹 [2026.08.27] msModeling 新增 **Qwen3.8 系列**模型支持<br>
 🔹 [2026.07.14] msModeling 新增 **Qwen3.6** 图片输入支持<br>
 🔹 [2026.07.14] msModeling 新增 **Qwen3.6 Dense / MoE** 文本输入支持<br>
@@ -96,7 +96,7 @@
 <summary><b>近期特性更新</b></summary>
 
 🔹 [2026.12.12] Roofline 支持导出全量算子报表，按算子名称调整利用率并用于吞吐寻优<br>
-🔹 [2026.12.11] OptiX 支持在多机 PSO 和 FineTune 寻优中提前停止评测<br>
+🔹 [2026.12.11] OptiX 支持在 vLLM 多机混部和完整 PD 分离集群的 PSO 与 FineTune 寻优中提前停止评测<br>
 🔹 [2026.12.10] 新增预填充上下文并行（PCP）仿真，可估算显存占用和执行时间<br>
 🔹 [2026.12.09] OptiX 支持在异构多机集群上搜索 Prefill 与 Decode 的部署配比<br>
 🔹 [2026.12.07] Atlas A5 新增 W4A8_MXFP 混合精度仿真，支持专家 GMM 与 SwiGLU 融合<br>

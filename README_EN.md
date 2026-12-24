@@ -50,7 +50,7 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 <details>
 <summary><b>Qwen Series</b></summary>
 
-🔹 **[Oct 29, 2026]**: msModeling adds support for **Qwen3.8-Flash-Next** (requires Transformers 5.16 or later).<br>
+🔹 **[Oct 29, 2026]**: msModeling adds support for **Qwen3.8-Flash-Next** (requires `transformers>=5.16.0,<5.17.0`).<br>
 🔹 **[Aug 27, 2026]**: msModeling adds support for the **Qwen3.8 series** models.<br>
 🔹 **[Jul 14, 2026]**: msModeling adds image-input support for **Qwen3.6**.<br>
 🔹 **[Jul 14, 2026]**: msModeling adds text-input support for **Qwen3.6 Dense/MoE**.<br>
@@ -96,7 +96,7 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 <summary><b>Recent Feature Updates</b></summary>
 
 🔹 **[Dec 12, 2026]**: Roofline can export reports for all operators and use per-operator utilization settings in throughput optimization.<br>
-🔹 **[Dec 11, 2026]**: OptiX supports early stopping of benchmarks during multi-host PSO and FineTune optimization.<br>
+🔹 **[Dec 11, 2026]**: OptiX supports benchmark early stopping during PSO and FineTune optimization for multi-host vLLM deployments with colocated prefill and decode, and for complete vLLM clusters with disaggregated prefill and decode.<br>
 🔹 **[Dec 10, 2026]**: Prefill context parallelism (PCP) simulation estimates memory usage and execution time.<br>
 🔹 **[Dec 9, 2026]**: OptiX can search for Prefill-to-Decode deployment ratios across heterogeneous clusters.<br>
 🔹 **[Dec 7, 2026]**: Atlas A5 simulation supports W4A8_MXFP mixed precision and fused expert GMM and SwiGLU.<br>
