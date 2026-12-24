@@ -16,6 +16,12 @@
 
 ## ✨ 最新消息
 
+| 正式版本 | GitCode 发布日期 | 版本说明 |
+| --- | --- | --- |
+| MindStudio Modeling 26.3.0 | 2026-12-19 | [查看发布说明](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.3.0.B090_001) |
+| MindStudio Modeling 26.2.0 | 2026-10-16 | [查看发布说明](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.2.0.B110_001) |
+| MindStudio Modeling 26.1.0 | 2026-07-27 | [查看发布说明](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.1.0.B100_002) |
+
 <span style="font-size:14px;">
 
 持续支持 DeepSeek、Kimi、Qwen、GLM、MiniMax、Step 等国内主流大模型，点击系列名称展开查看新增支持记录。<br>

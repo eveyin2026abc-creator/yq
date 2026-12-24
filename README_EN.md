@@ -16,6 +16,12 @@ English | [简体中文](./README.md)
 
 ## ✨ What's New
 
+| Release | GitCode release date | Release notes |
+| --- | --- | --- |
+| MindStudio Modeling 26.3.0 | 2026-12-19 | [Release notes](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.3.0.B090_001) |
+| MindStudio Modeling 26.2.0 | 2026-10-16 | [Release notes](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.2.0.B110_001) |
+| MindStudio Modeling 26.1.0 | 2026-07-27 | [Release notes](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.1.0.B100_002) |
+
 <span style="font-size:14px;">
 
 We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, GLM, MiniMax, and Step. Click a series name to expand and view the newly added support entries.<br>
