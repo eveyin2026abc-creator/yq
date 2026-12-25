@@ -92,31 +92,6 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 
 </details>
 
-<details>
-<summary><b>Recent Feature Updates</b></summary>
-
-🔹 **[Dec 12, 2026]**: Roofline can export reports for all operators and use per-operator utilization settings in throughput optimization.<br>
-🔹 **[Dec 11, 2026]**: OptiX supports benchmark early stopping during PSO and FineTune optimization for multi-host vLLM deployments with colocated prefill and decode, and for complete vLLM clusters with disaggregated prefill and decode.<br>
-🔹 **[Dec 10, 2026]**: Prefill context parallelism (PCP) simulation estimates memory usage and execution time.<br>
-🔹 **[Dec 9, 2026]**: OptiX can search for Prefill-to-Decode deployment ratios across heterogeneous clusters.<br>
-🔹 **[Dec 7, 2026]**: Atlas A5 simulation supports W4A8_MXFP mixed precision and fused expert GMM and SwiGLU.<br>
-🔹 **[Nov 28, 2026]**: DSpark speculative decoding simulation supports adaptive verification.<br>
-🔹 **[Nov 17, 2026]**: Multimodal serving simulation supports encoder and prefix caches and can search cache configurations.<br>
-🔹 **[Oct 28, 2026]**: The Web UI adds a streamlined Benchmark form for comparing throughput configurations.<br>
-🔹 **[Oct 16, 2026]**: Capacity planning in the throughput optimizer estimates the minimum device count for a target QPS and latency limits.<br>
-🔹 **[Oct 12, 2026]**: KV cache offload simulation estimates memory savings and data transfer costs.<br>
-🔹 **[Sep 15, 2026]**: Adds a calibrated analytical performance model that uses calibrated profiles to correct the Roofline latency estimates.<br>
-🔹 **[Sep 14, 2026]**: Adds support for joint search of pipeline parallelism (PP) with MTP, DFlash, and DSpark speculative decoding.<br>
-🔹 **[Sep 8, 2026]**: Adds an AI agent closed-loop optimization mode to OptiX.<br>
-🔹 **[Sep 2, 2026]**: Adds pipeline parallelism (PP) search and explicit layer partitioning to serving throughput optimization.<br>
-🔹 **[Aug 27, 2026]**: Adds query-driven shape grid generation and standalone MicroBench replay to the Profiling data tool.<br>
-🔹 **[Aug 26, 2026]**: Adds support for Atlas A5 series device profiles.<br>
-🔹 **[Aug 21, 2026]**: Adds support for DFlash and DSpark speculative decoding to model and serving simulation.<br>
-🔹 **[Aug 4, 2026]**: Adds a Theory↔Runtime model diagnostic tool for structure and operator call reconciliation.<br>
-🔹 **[Aug 3, 2026]**: Adds simulation and search for decode context parallelism (DCP).<br>
-
-</details>
-
 </span>
 
 <span style="font-size:14px; display:block; margin-top:24px;">

@@ -92,31 +92,6 @@
 
 </details>
 
-<details>
-<summary><b>近期特性更新</b></summary>
-
-🔹 [2026.12.12] Roofline 支持导出全量算子报表，按算子名称调整利用率并用于吞吐寻优<br>
-🔹 [2026.12.11] OptiX 支持在 vLLM 多机混部和完整 PD 分离集群的 PSO 与 FineTune 寻优中提前停止评测<br>
-🔹 [2026.12.10] 新增预填充上下文并行（PCP）仿真，可估算显存占用和执行时间<br>
-🔹 [2026.12.09] OptiX 支持在异构多机集群上搜索 Prefill 与 Decode 的部署配比<br>
-🔹 [2026.12.07] Atlas A5 新增 W4A8_MXFP 混合精度仿真，支持专家 GMM 与 SwiGLU 融合<br>
-🔹 [2026.11.28] DSpark 投机解码新增自适应验证仿真<br>
-🔹 [2026.11.17] 服务化仿真支持多模态编码器缓存和前缀缓存，可搜索缓存配置<br>
-🔹 [2026.10.28] Web UI 吞吐寻优新增 Benchmark 模式，可通过精简表单快速对比配置<br>
-🔹 [2026.10.16] 吞吐寻优新增容量规划模式，可根据目标 QPS 和时延约束估算最少卡数<br>
-🔹 [2026.10.12] 新增 KV Cache 卸载仿真，可评估显存节省量与数据传输开销<br>
-🔹 [2026.09.15] 新增校准解析性能模型，可使用校准画像修正 Roofline 延迟估算<br>
-🔹 [2026.09.14] 流水线并行（PP）支持与 MTP、DFlash、DSpark 投机解码联合搜索<br>
-🔹 [2026.09.08] OptiX 新增 AI Agent 闭环寻优模式<br>
-🔹 [2026.09.02] 服务化吞吐优化新增流水线并行（PP）搜索与显式层划分<br>
-🔹 [2026.08.27] Profiling 数据工具新增查询驱动 Shape 网格生成与独立 MicroBench 回放<br>
-🔹 [2026.08.26] 新增 Atlas A5 系列设备画像支持<br>
-🔹 [2026.08.21] 模型与服务化仿真新增 DFlash、DSpark 投机解码支持<br>
-🔹 [2026.08.04] 新增 Theory↔Runtime 模型诊断工具，支持结构与算子调用对账<br>
-🔹 [2026.08.03] 新增解码上下文并行（Decode Context Parallel，DCP）仿真与搜索<br>
-
-</details>
-
 </span>
 
 <span style="font-size:14px; display:block; margin-top:24px;">
