@@ -57,7 +57,8 @@ Closes #
 
 ## Use Cases / 使用案例
 
-<!-- Required for user-visible features. Link updated documentation or provide commands/configuration. -->
+<!-- For new or expanded user-facing features, list the Chinese and English README and user guide paths updated in this PR and how you verified them. -->
+<!-- 新增或扩展用户可见特性时，列出本 PR 更新的中英文 README 和用户指南路径及验证结果。 -->
 
 ## Checklist / 检查列表
 
