@@ -107,9 +107,13 @@
 🔹 MTP、DFlash、DSpark 投机解码仿真<br>
 🔹 编译与图优化、多流通算掩盖<br>
 🔹 量化仿真（W8A8 / W4A8 / FP8 / W4A4_MXFP / W4A8_MXFP / W8A8_MXFP / HIF8 等）<br>
-🔹 并行与 MoE 扩展（TP / DP / EP / PP / PCP / DCP，及 Embedding TP、Vision TP 等细粒度并行）<br>
-🔹 性能模型切换（Roofline / 校准解析模型 / Profiling）<br>
-🔹 Roofline 算子利用率 Excel 导入导出与按算子调参<br>
+🔹 Atlas A5 系列支持 W4A8_MXFP 混合精度仿真和专家 GMM 与 SwiGLU 融合<br>
+🔹 并行与 MoE 扩展（TP / DP / EP / PP），支持 Embedding TP、Vision TP 等细粒度并行<br>
+🔹 预填充上下文并行（PCP）与解码上下文并行（DCP）仿真，可估算显存占用和执行时间<br>
+🔹 可切换 Roofline、校准解析模型和 Profiling 性能模型，支持使用校准画像修正 Roofline 时延估算<br>
+🔹 Roofline 支持全量算子报表导出和利用率 Excel 导入，可按算子名称调整利用率并用于吞吐寻优<br>
+🔹 Profiling 数据工具支持查询驱动的 Shape 网格生成与独立 MicroBench 回放<br>
+🔹 Theory↔Runtime 模型诊断，可核对模型结构与算子调用次数<br>
 🔹 Chrome Trace / Debug<br>
 🔹 视频生成 DiT 仿真（Ulysses、CFG、DiT Cache）<br>
 
@@ -120,11 +124,13 @@
 
 🔹 LLM / VLM 约束下吞吐优化（TTFT / TPOT / 服务成本）<br>
 🔹 PD 模式（混部 / 分离 / 配比）<br>
-🔹 并行策略搜索（TP / EP / MOE-DP / PP / DCP）<br>
+🔹 并行策略搜索（TP / EP / MOE-DP / PP / DCP），支持显式指定流水线各阶段的层划分<br>
 🔹 MTP / DFlash / DSpark 投机解码配置搜索，支持与 PP 联合搜索<br>
+🔹 DSpark 自适应验证仿真（仅限纯文本请求，PP=1）<br>
 🔹 Chunked Prefill 仿真<br>
-🔹 容量规划与请求并发上限设置<br>
-🔹 Prefix Cache 仿真与多模态编码器缓存仿真<br>
+🔹 容量规划与单实例并发上限设置，可根据目标 QPS 和时延约束估算最少用卡数<br>
+🔹 前缀缓存与多模态编码器缓存仿真，支持在混部模式下搜索缓存配置<br>
+🔹 KV Cache 卸载仿真，可评估显存节省量与数据传输开销<br>
 🔹 变长负载仿真<br>
 🔹 多流通算掩盖<br>
 🔹 跨硬件对比<br>
@@ -137,7 +143,7 @@
 🔹 LLM / VL 前向仿真与视频生成仿真<br>
 🔹 吞吐寻优实验（PD 混部 / 分离 / 配比）<br>
 🔹 命令预览与任务缓存<br>
-🔹 吞吐寻优支持 Benchmark 与全量模式切换<br>
+🔹 吞吐寻优可切换 Benchmark 与全量模式，通过 Benchmark 精简表单快速对比多组配置<br>
 🔹 结果展示与导出（曲线、表格、显存/算子明细、Excel）<br>
 
 </details>
@@ -146,7 +152,8 @@
 <summary><b>服务化实测寻优</b></summary>
 
 🔹 服务框架实测寻优（PSO + Early Rejection）与 AI Agent 闭环寻优<br>
-🔹 多机混部、PD 分离实测寻优与异构集群配比搜索<br>
+🔹 多机混部和 PD 分离实测寻优，支持在异构多机集群中搜索 Prefill 与 Decode 的实例配比<br>
+🔹 OptiX 在 vLLM 多机混部和完整 PD 分离集群的 PSO 与 FineTune 寻优中支持评测早停<br>
 🔹 多引擎支持（vLLM、MindIE）与评测策略<br>
 🔹 自定义寻优配置与断点续跑<br>
 

@@ -107,9 +107,13 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 MTP, DFlash, and DSpark speculative decoding simulation<br>
 🔹 Compilation and graph optimization, and multi-stream compute-communication overlap<br>
 🔹 Quantization simulation, including `W8A8`, `W4A8`, `FP8`, `W4A4_MXFP`, `W4A8_MXFP`, `W8A8_MXFP`, and `HIF8`<br>
-🔹 Parallelism and MoE extensions, including TP, DP, EP, PP, PCP, and DCP, as well as fine-grained parallelism such as Embedding TP and Vision TP<br>
-🔹 Switching among the Roofline, calibrated analytical, and Profiling performance models<br>
-🔹 Excel import and export of Roofline utilization settings and per-operator tuning<br>
+🔹 W4A8_MXFP mixed-precision simulation with fused expert GMM and SwiGLU on Atlas A5 devices<br>
+🔹 Parallelism and MoE extensions (TP, DP, EP, PP), including fine-grained Embedding TP and Vision TP<br>
+🔹 Prefill context parallelism (PCP) and decode context parallelism (DCP) simulation with memory and execution time estimates<br>
+🔹 Choice of Roofline, calibrated analytical, and Profiling models, with calibration profiles to refine Roofline latency estimates<br>
+🔹 Roofline reports for all operators, Excel import of utilization settings, and per-operator utilization tuning for throughput optimization<br>
+🔹 Query-driven shape grid generation and standalone MicroBench replay for Profiling data<br>
+🔹 Theory↔Runtime diagnostics to compare model structure and operator call counts<br>
 🔹 Chrome Trace and debugging<br>
 🔹 DiT simulation for video generation, including Ulysses, CFG, and DiT Cache<br>
 
@@ -120,11 +124,13 @@ Click a module name to expand the list of **supported features**.<br>
 
 🔹 Throughput optimization for LLM and VLM workloads under constraints such as TTFT, TPOT, and serving cost<br>
 🔹 PD modes, including colocation, disaggregation, and ratio-based deployment<br>
-🔹 Parallel strategy search, including TP, EP, MOE-DP, PP, and DCP<br>
+🔹 Parallel strategy search (TP, EP, MOE-DP, PP, DCP) with explicit layer partitioning across pipeline stages<br>
 🔹 MTP, DFlash, and DSpark speculative decoding configuration search, with support for joint search with PP<br>
+🔹 DSpark adaptive verification simulation for text-only requests with PP=1<br>
 🔹 Chunked prefill simulation<br>
-🔹 Capacity planning and request concurrency limits<br>
-🔹 Prefix cache and multimodal encoder cache simulation<br>
+🔹 Per-instance concurrency limits and capacity planning to estimate the minimum device count for target QPS and latency constraints<br>
+🔹 Prefix and multimodal encoder cache simulation with cache configuration search for colocated deployments<br>
+🔹 KV cache offload simulation to estimate device memory savings and data transfer overhead<br>
 🔹 Variable-length workload simulation<br>
 🔹 Multi-stream compute-communication overlap<br>
 🔹 Cross-hardware comparison<br>
@@ -137,7 +143,7 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 LLM and VL forward-pass simulation, and video generation simulation<br>
 🔹 Throughput optimization experiments, including PD colocation, disaggregation, and ratio-based deployment<br>
 🔹 Command preview and task caching<br>
-🔹 Benchmark and full configuration modes for throughput optimization<br>
+🔹 Switch between Benchmark and full configuration modes for throughput optimization, with a streamlined Benchmark form for comparing configurations<br>
 🔹 Result display and export, including charts, tables, device memory and operator details, and Excel files<br>
 
 </details>
@@ -146,7 +152,8 @@ Click a module name to expand the list of **supported features**.<br>
 <summary><b>Serving Optimization Based on Real-World Measurements</b></summary>
 
 🔹 Serving framework optimization based on real-world measurements using particle swarm optimization (PSO) and Early Rejection, as well as AI agent closed-loop optimization<br>
-🔹 Multi-host tuning for colocated and disaggregated Prefill and Decode, with ratio search across heterogeneous clusters<br>
+🔹 Multi-host tuning for colocated and disaggregated deployments, with prefill-to-decode instance ratio search across heterogeneous clusters<br>
+🔹 OptiX benchmark early stopping during PSO and FineTune optimization for colocated multi-host vLLM deployments and fully deployed vLLM prefill/decode clusters<br>
 🔹 Multi-engine support, including vLLM and MindIE, as well as evaluation strategies<br>
 🔹 Custom optimization configurations and checkpoint-based resumption<br>
 
