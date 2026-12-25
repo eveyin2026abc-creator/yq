@@ -96,86 +96,66 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 
 <span style="font-size:14px; display:block; margin-top:24px;">
 
-Click a module name to expand the list of **supported features**. Dates in 2025 refer to development records from before the repository migration.<br>
+Click a module name to expand the list of **supported features**.<br>
 
 <details>
 <summary><b>Model Inference Performance Simulation</b></summary>
 
-🔹 **[Dec 12, 2026]**: Roofline reports for all operators, Excel import of utilization settings, and per-operator utilization tuning for throughput optimization<br>
-🔹 **[Dec 10, 2026]**: Prefill context parallelism (PCP) simulation with memory and execution time estimates<br>
-🔹 **[Dec 7, 2026]**: W4A8_MXFP mixed-precision simulation with fused expert GMM and SwiGLU on Atlas A5 devices<br>
-🔹 **[Dec 7, 2026]**: Quantization simulation, including `W8A8`, `W4A8`, `FP8`, `W4A4_MXFP`, `W4A8_MXFP`, `W8A8_MXFP`, and `HIF8`<br>
-🔹 **[Sep 15, 2026]**: Choice of Roofline, calibrated analytical, and Profiling models, with calibration profiles to refine Roofline latency estimates<br>
-🔹 **[Aug 27, 2026]**: Query-driven shape grid generation and standalone MicroBench replay for Profiling data<br>
-🔹 **[Aug 26, 2026]**: Multi-hardware simulation for Ascend devices, including Atlas 800 A2/A3 and Atlas 350/850/850E/950 (A5), with support for custom device profiles<br>
-🔹 **[Aug 21, 2026]**: MTP, DFlash, and DSpark speculative decoding simulation<br>
-🔹 **[Aug 4, 2026]**: Theory↔Runtime diagnostics to compare model structure and operator call counts<br>
-🔹 **[Aug 3, 2026]**: Decode context parallelism (DCP) simulation<br>
-🔹 **[Jul 9, 2026]**: Pipeline parallelism (PP) simulation with per-stage latency and memory usage<br>
-🔹 **[May 6, 2026]**: Multi-stream compute and communication overlap in compiled models<br>
-🔹 **[Mar 27, 2026]**: Prefix Cache simulation<br>
-🔹 **[Feb 10, 2026]**: MoE expert parallelism (EP) with separate TP and DP settings for expert layers<br>
-🔹 **[Feb 9, 2026]**: DiT Cache support for video generation simulation<br>
-🔹 **[Jan 31, 2026]**: Vision encoder tensor parallelism (Vision TP) for Qwen3-VL<br>
-🔹 **[Dec 26, 2025]**: Ulysses sequence parallelism and CFG parallelism for video generation<br>
-🔹 **[Dec 24, 2025]**: Diffusers-based DiT simulation for video generation<br>
-🔹 **[Oct 23, 2025]**: Word embedding tensor parallelism (Embedding TP)<br>
-🔹 **[Sep 12, 2025]**: Tensor parallelism (TP) and data parallelism (DP)<br>
-🔹 **[Sep 12, 2025]**: Separate simulation of the LLM prefill and decode stages<br>
-🔹 **[Sep 2, 2025]**: Compilation and graph optimization with compiled graph export for debugging<br>
-🔹 **[Aug 11, 2025]**: Chrome Trace export for analyzing operator execution timelines<br>
+🔹 Multi-hardware simulation for Ascend devices, including Atlas 800 A2/A3 and Atlas 350/850/850E/950 (A5), with support for custom device profiles<br>
+🔹 Separate simulation of the LLM prefill and decode stages<br>
+🔹 Prefix Cache simulation<br>
+🔹 MTP, DFlash, and DSpark speculative decoding simulation<br>
+🔹 Compilation and graph optimization, and multi-stream compute-communication overlap<br>
+🔹 Quantization simulation, including `W8A8`, `W4A8`, `FP8`, `W4A4_MXFP`, `W4A8_MXFP`, `W8A8_MXFP`, and `HIF8`<br>
+🔹 W4A8_MXFP mixed-precision simulation with fused expert GMM and SwiGLU on Atlas A5 devices<br>
+🔹 Parallelism and MoE extensions (TP, DP, EP, PP), including Embedding TP, Vision TP, and per-stage PP latency and memory reports<br>
+🔹 Prefill context parallelism (PCP) and decode context parallelism (DCP) simulation with memory and execution time estimates<br>
+🔹 Choice of Roofline, calibrated analytical, and Profiling models, with calibration profiles to refine Roofline latency estimates<br>
+🔹 Roofline reports for all operators, Excel import of utilization settings, and per-operator utilization tuning for throughput optimization<br>
+🔹 Query-driven shape grid generation and standalone MicroBench replay for Profiling data<br>
+🔹 Theory↔Runtime diagnostics to compare model structure and operator call counts<br>
+🔹 Chrome Trace export for operator timelines and compiled graph export for debugging<br>
+🔹 Diffusers-based DiT simulation for video generation with Ulysses and CFG parallelism and DiT Cache<br>
 
 </details>
 
 <details>
 <summary><b>Serving Performance Simulation</b></summary>
 
-🔹 **[Nov 28, 2026]**: DSpark adaptive verification simulation for text-only requests with PP=1<br>
-🔹 **[Nov 17, 2026]**: Prefix and multimodal encoder cache simulation with cache configuration search for colocated deployments<br>
-🔹 **[Oct 20, 2026]**: Per-instance request concurrency limits for throughput optimization<br>
-🔹 **[Oct 16, 2026]**: Capacity planning to estimate the minimum device count for a target QPS and latency constraints<br>
-🔹 **[Oct 12, 2026]**: KV cache offload simulation to estimate device memory savings and data transfer overhead<br>
-🔹 **[Sep 14, 2026]**: Joint search of pipeline parallelism (PP) and MTP, DFlash, or DSpark speculative decoding<br>
-🔹 **[Sep 2, 2026]**: Pipeline parallelism (PP) search with explicit layer partitioning across stages<br>
-🔹 **[Aug 21, 2026]**: Configuration search for DFlash and DSpark speculative decoding<br>
-🔹 **[Aug 12, 2026]**: Variable-length inputs for chunked prefill and colocated deployments<br>
-🔹 **[Aug 3, 2026]**: Decode context parallelism (DCP) strategy search<br>
-🔹 **[Jul 2, 2026]**: Variable-length prefill inputs in disaggregated deployments<br>
-🔹 **[Jun 30, 2026]**: MTP speculative decoding configuration search<br>
-🔹 **[Jun 4, 2026]**: Chunked prefill simulation<br>
-🔹 **[May 21, 2026]**: Cross-hardware comparison<br>
-🔹 **[May 6, 2026]**: Multi-stream compute and communication overlap in compiled throughput optimization runs<br>
-🔹 **[Apr 23, 2026]**: Strategy search for expert parallelism (EP) and MoE data parallelism (MOE-DP)<br>
-🔹 **[Apr 1, 2026]**: Optimization of the prefill-to-decode instance ratio<br>
-🔹 **[Feb 27, 2026]**: Throughput optimization for vision-language models (VLMs)<br>
-🔹 **[Feb 10, 2026]**: LLM throughput optimization under TTFT, TPOT, and serving cost constraints<br>
-🔹 **[Feb 10, 2026]**: Simulation of colocated and disaggregated prefill and decode deployments<br>
-🔹 **[Feb 10, 2026]**: Tensor parallelism (TP) strategy search<br>
+🔹 Throughput optimization for LLM and VLM workloads under constraints such as TTFT, TPOT, and serving cost<br>
+🔹 PD modes, including colocation, disaggregation, and ratio-based deployment<br>
+🔹 Parallel strategy search (TP, EP, MOE-DP, PP, DCP) with explicit layer partitioning across pipeline stages<br>
+🔹 MTP, DFlash, and DSpark speculative decoding configuration search, with support for joint search with PP<br>
+🔹 DSpark adaptive verification simulation for text-only requests with PP=1<br>
+🔹 Chunked prefill simulation<br>
+🔹 Per-instance concurrency limits and capacity planning to estimate the minimum device count for target QPS and latency constraints<br>
+🔹 Prefix and multimodal encoder cache simulation with cache configuration search for colocated deployments<br>
+🔹 KV cache offload simulation to estimate device memory savings and data transfer overhead<br>
+🔹 Variable-length inputs for colocated deployments, disaggregated prefill, and chunked prefill<br>
+🔹 Multi-stream compute-communication overlap<br>
+🔹 Cross-hardware comparison<br>
 
 </details>
 
 <details>
 <summary><b>Web UI</b></summary>
 
-🔹 **[Oct 28, 2026]**: Switch between Benchmark and full configuration modes for throughput optimization, with a streamlined Benchmark form for comparing configurations<br>
-🔹 **[Apr 30, 2026]**: LLM and VL forward-pass simulation, and video generation simulation<br>
-🔹 **[Apr 30, 2026]**: Throughput optimization experiments, including PD colocation, disaggregation, and ratio-based deployment<br>
-🔹 **[Apr 30, 2026]**: Command preview and task caching<br>
-🔹 **[Apr 30, 2026]**: Result display and export, including charts, tables, device memory and operator details, and Excel files<br>
+🔹 LLM and VL forward-pass simulation, and video generation simulation<br>
+🔹 Throughput optimization experiments, including PD colocation, disaggregation, and ratio-based deployment<br>
+🔹 Command preview and task caching<br>
+🔹 Switch between Benchmark and full configuration modes for throughput optimization, with a streamlined Benchmark form for comparing configurations<br>
+🔹 Result display and export, including charts, tables, device memory and operator details, and Excel files<br>
 
 </details>
 
 <details>
 <summary><b>Serving Optimization Based on Real-World Measurements</b></summary>
 
-🔹 **[Dec 11, 2026]**: OptiX benchmark early stopping during PSO and FineTune optimization for colocated multi-host vLLM deployments and fully deployed vLLM prefill/decode clusters<br>
-🔹 **[Dec 9, 2026]**: Prefill-to-decode instance ratio search across heterogeneous clusters<br>
-🔹 **[Nov 5, 2026]**: AI agent tuning for multi-host deployments with disaggregated prefill and decode<br>
-🔹 **[Oct 21, 2026]**: AI agent tuning for multi-host deployments with colocated prefill and decode<br>
-🔹 **[Sep 8, 2026]**: Closed-loop optimization with an AI agent in OptiX<br>
-🔹 **[Jun 1, 2026]**: Serving framework tuning using particle swarm optimization (PSO) and Early Rejection<br>
-🔹 **[Jun 1, 2026]**: Multi-engine support, including vLLM and MindIE, as well as evaluation strategies<br>
-🔹 **[Jun 1, 2026]**: Custom optimization configurations and checkpoint-based resumption<br>
+🔹 Serving framework optimization based on real-world measurements using particle swarm optimization (PSO) and Early Rejection, as well as AI agent closed-loop optimization<br>
+🔹 AI agent tuning for colocated and disaggregated multi-host deployments, with prefill-to-decode instance ratio search across heterogeneous clusters<br>
+🔹 OptiX benchmark early stopping during PSO and FineTune optimization for colocated multi-host vLLM deployments and fully deployed vLLM prefill/decode clusters<br>
+🔹 Multi-engine support, including vLLM and MindIE, as well as evaluation strategies<br>
+🔹 Custom optimization configurations and checkpoint-based resumption<br>
 
 </details>
 
