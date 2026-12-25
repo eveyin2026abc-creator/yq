@@ -96,7 +96,7 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 
 <span style="font-size:14px; display:block; margin-top:24px;">
 
-Click a module name to expand the list of **supported features**.<br>
+Click a module name to expand the list of **supported features**. Dates in 2025 refer to development records from before the repository migration.<br>
 
 <details>
 <summary><b>Model Inference Performance Simulation</b></summary>
@@ -117,11 +117,13 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 **[Feb 10, 2026]**: MoE expert parallelism (EP) with separate TP and DP settings for expert layers<br>
 🔹 **[Feb 9, 2026]**: DiT Cache support for video generation simulation<br>
 🔹 **[Jan 31, 2026]**: Vision encoder tensor parallelism (Vision TP) for Qwen3-VL<br>
-🔹 **[Jan 12, 2026]**: Separate simulation of the LLM prefill and decode stages<br>
-🔹 **[Jan 12, 2026]**: Compilation and computational graph optimization<br>
-🔹 **[Jan 12, 2026]**: Tensor parallelism (TP), data parallelism (DP), and word embedding tensor parallelism (Embedding TP)<br>
-🔹 **[Jan 12, 2026]**: Chrome Trace and debugging<br>
-🔹 **[Jan 12, 2026]**: DiT simulation for video generation with Ulysses and CFG<br>
+🔹 **[Dec 26, 2025]**: Ulysses sequence parallelism and CFG parallelism for video generation<br>
+🔹 **[Dec 24, 2025]**: Diffusers-based DiT simulation for video generation<br>
+🔹 **[Oct 23, 2025]**: Word embedding tensor parallelism (Embedding TP)<br>
+🔹 **[Sep 12, 2025]**: Tensor parallelism (TP) and data parallelism (DP)<br>
+🔹 **[Sep 12, 2025]**: Separate simulation of the LLM prefill and decode stages<br>
+🔹 **[Sep 2, 2025]**: Compilation and graph optimization with compiled graph export for debugging<br>
+🔹 **[Aug 11, 2025]**: Chrome Trace export for analyzing operator execution timelines<br>
 
 </details>
 

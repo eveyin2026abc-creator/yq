@@ -96,7 +96,7 @@
 
 <span style="font-size:14px; display:block; margin-top:24px;">
 
-点击模块名称展开查看**已支持特性**。<br>
+点击模块名称展开查看**已支持特性**。2025 年的日期来自迁移前的开发记录。<br>
 
 <details>
 <summary><b>模型推理性能仿真</b></summary>
@@ -117,11 +117,13 @@
 🔹 [2026.02.10] MoE 专家并行（EP），支持单独配置专家层的 TP 和 DP<br>
 🔹 [2026.02.09] 视频生成仿真支持 DiT Cache<br>
 🔹 [2026.01.31] Qwen3-VL 视觉编码器张量并行（Vision TP）<br>
-🔹 [2026.01.12] LLM Prefill / Decode 分阶段仿真<br>
-🔹 [2026.01.12] 编译与计算图优化<br>
-🔹 [2026.01.12] 张量并行（TP）、数据并行（DP）与词嵌入层张量并行（Embedding TP）<br>
-🔹 [2026.01.12] Chrome Trace / Debug<br>
-🔹 [2026.01.12] 视频生成 DiT 仿真，支持 Ulysses 和 CFG<br>
+🔹 [2025.12.26] 视频生成仿真支持 Ulysses 序列并行和 CFG 并行<br>
+🔹 [2025.12.24] 基于 Diffusers 的视频生成 DiT 仿真<br>
+🔹 [2025.10.23] 词嵌入层张量并行（Embedding TP）<br>
+🔹 [2025.09.12] 张量并行（TP）和数据并行（DP）<br>
+🔹 [2025.09.12] LLM Prefill / Decode 分阶段仿真<br>
+🔹 [2025.09.02] 编译与计算图优化，支持导出编译后的计算图进行调试<br>
+🔹 [2025.08.11] 导出 Chrome Trace 以分析算子执行时间线<br>
 
 </details>
 
