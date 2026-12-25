@@ -111,15 +111,17 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 **[Aug 21, 2026]**: MTP, DFlash, and DSpark speculative decoding simulation<br>
 🔹 **[Aug 4, 2026]**: Theory↔Runtime diagnostics to compare model structure and operator call counts<br>
 🔹 **[Aug 3, 2026]**: Decode context parallelism (DCP) simulation<br>
-
-**Features supported by Aug 4, 2026**
-
-🔹 Separate simulation of the LLM prefill and decode stages<br>
-🔹 Prefix Cache simulation<br>
-🔹 Compilation and graph optimization, and multi-stream compute-communication overlap<br>
-🔹 Parallelism and MoE extensions (TP, DP, EP, PP), including fine-grained Embedding TP and Vision TP<br>
-🔹 Chrome Trace and debugging<br>
-🔹 DiT simulation for video generation, including Ulysses, CFG, and DiT Cache<br>
+🔹 **[Jul 9, 2026]**: Pipeline parallelism (PP) simulation with per-stage latency and memory usage<br>
+🔹 **[May 6, 2026]**: Multi-stream compute and communication overlap in compiled models<br>
+🔹 **[Mar 27, 2026]**: Prefix Cache simulation<br>
+🔹 **[Feb 10, 2026]**: MoE expert parallelism (EP) with separate TP and DP settings for expert layers<br>
+🔹 **[Feb 9, 2026]**: DiT Cache support for video generation simulation<br>
+🔹 **[Jan 31, 2026]**: Vision encoder tensor parallelism (Vision TP) for Qwen3-VL<br>
+🔹 **[Jan 12, 2026]**: Separate simulation of the LLM prefill and decode stages<br>
+🔹 **[Jan 12, 2026]**: Compilation and computational graph optimization<br>
+🔹 **[Jan 12, 2026]**: Tensor parallelism (TP), data parallelism (DP), and word embedding tensor parallelism (Embedding TP)<br>
+🔹 **[Jan 12, 2026]**: Chrome Trace and debugging<br>
+🔹 **[Jan 12, 2026]**: DiT simulation for video generation with Ulysses and CFG<br>
 
 </details>
 
@@ -134,18 +136,19 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 **[Sep 14, 2026]**: Joint search of pipeline parallelism (PP) and MTP, DFlash, or DSpark speculative decoding<br>
 🔹 **[Sep 2, 2026]**: Pipeline parallelism (PP) search with explicit layer partitioning across stages<br>
 🔹 **[Aug 21, 2026]**: Configuration search for DFlash and DSpark speculative decoding<br>
+🔹 **[Aug 12, 2026]**: Variable-length inputs for chunked prefill and colocated deployments<br>
 🔹 **[Aug 3, 2026]**: Decode context parallelism (DCP) strategy search<br>
-
-**Features supported by Aug 4, 2026**
-
-🔹 Throughput optimization for LLM and VLM workloads under constraints such as TTFT, TPOT, and serving cost<br>
-🔹 PD modes, including colocation, disaggregation, and ratio-based deployment<br>
-🔹 Parallel strategy search (TP, EP, MOE-DP)<br>
-🔹 MTP speculative decoding configuration search<br>
-🔹 Chunked prefill simulation<br>
-🔹 Variable-length workload simulation<br>
-🔹 Multi-stream compute-communication overlap<br>
-🔹 Cross-hardware comparison<br>
+🔹 **[Jul 2, 2026]**: Variable-length prefill inputs in disaggregated deployments<br>
+🔹 **[Jun 30, 2026]**: MTP speculative decoding configuration search<br>
+🔹 **[Jun 4, 2026]**: Chunked prefill simulation<br>
+🔹 **[May 21, 2026]**: Cross-hardware comparison<br>
+🔹 **[May 6, 2026]**: Multi-stream compute and communication overlap in compiled throughput optimization runs<br>
+🔹 **[Apr 23, 2026]**: Strategy search for expert parallelism (EP) and MoE data parallelism (MOE-DP)<br>
+🔹 **[Apr 1, 2026]**: Optimization of the prefill-to-decode instance ratio<br>
+🔹 **[Feb 27, 2026]**: Throughput optimization for vision-language models (VLMs)<br>
+🔹 **[Feb 10, 2026]**: LLM throughput optimization under TTFT, TPOT, and serving cost constraints<br>
+🔹 **[Feb 10, 2026]**: Simulation of colocated and disaggregated prefill and decode deployments<br>
+🔹 **[Feb 10, 2026]**: Tensor parallelism (TP) strategy search<br>
 
 </details>
 
@@ -153,13 +156,10 @@ Click a module name to expand the list of **supported features**.<br>
 <summary><b>Web UI</b></summary>
 
 🔹 **[Oct 28, 2026]**: Switch between Benchmark and full configuration modes for throughput optimization, with a streamlined Benchmark form for comparing configurations<br>
-
-**Features supported by Aug 4, 2026**
-
-🔹 LLM and VL forward-pass simulation, and video generation simulation<br>
-🔹 Throughput optimization experiments, including PD colocation, disaggregation, and ratio-based deployment<br>
-🔹 Command preview and task caching<br>
-🔹 Result display and export, including charts, tables, device memory and operator details, and Excel files<br>
+🔹 **[Apr 30, 2026]**: LLM and VL forward-pass simulation, and video generation simulation<br>
+🔹 **[Apr 30, 2026]**: Throughput optimization experiments, including PD colocation, disaggregation, and ratio-based deployment<br>
+🔹 **[Apr 30, 2026]**: Command preview and task caching<br>
+🔹 **[Apr 30, 2026]**: Result display and export, including charts, tables, device memory and operator details, and Excel files<br>
 
 </details>
 
@@ -171,12 +171,9 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 **[Nov 5, 2026]**: AI agent tuning for multi-host deployments with disaggregated prefill and decode<br>
 🔹 **[Oct 21, 2026]**: AI agent tuning for multi-host deployments with colocated prefill and decode<br>
 🔹 **[Sep 8, 2026]**: Closed-loop optimization with an AI agent in OptiX<br>
-
-**Features supported by Aug 4, 2026**
-
-🔹 Serving framework tuning using particle swarm optimization (PSO) and Early Rejection<br>
-🔹 Multi-engine support, including vLLM and MindIE, as well as evaluation strategies<br>
-🔹 Custom optimization configurations and checkpoint-based resumption<br>
+🔹 **[Jun 1, 2026]**: Serving framework tuning using particle swarm optimization (PSO) and Early Rejection<br>
+🔹 **[Jun 1, 2026]**: Multi-engine support, including vLLM and MindIE, as well as evaluation strategies<br>
+🔹 **[Jun 1, 2026]**: Custom optimization configurations and checkpoint-based resumption<br>
 
 </details>
 
