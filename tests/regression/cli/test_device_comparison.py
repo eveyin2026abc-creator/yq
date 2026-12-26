@@ -117,3 +117,24 @@ def test_cli_reports_html_write_failure(monkeypatch, caplog, error):
     assert cli.main() == 1
     assert "result.html" in caplog.text
     assert str(error) in caplog.text
+
+
+def test_write_comparison_round_trip(tmp_path):
+    from serving_cast.service.device_comparison import write_comparison
+
+    output = tmp_path / "report" / "comparison.html"
+    command = ["msmodeling", "inference", "throughput-optimizer", "model path", "--device", "A", "B", "--disagg"]
+    payload = {"command": command, "points": [{"device": "A", "batch": 8, "throughput": 123.4}]}
+    write_comparison(str(output), payload)
+    saved = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+    html = output.read_text(encoding="utf-8")
+    assert saved == json.loads(html.split('id="report-data">', 1)[1].split("</script>", 1)[0])
+    assert saved["points"] == payload["points"]
+    assert saved["command"].splitlines() == [
+        "msmodeling inference throughput-optimizer 'model path' \\",
+        "  --device A B \\",
+        "  --disagg",
+    ]
+    assert payload["command"] is command
+    with pytest.raises(ValueError, match="Expected .html"):
+        write_comparison(str(output.with_suffix(".txt")), payload)
