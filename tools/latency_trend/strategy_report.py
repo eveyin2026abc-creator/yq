@@ -39,6 +39,33 @@ def strategy_payload(report: StrategyLatencyReport) -> dict:
     }
 
 
+def comparison_payload(reports: Sequence[StrategyLatencyReport]) -> dict:
+    """Keep native per-device data and derive display rows without recalculating latency."""
+    first = reports[0]
+    points = []
+    for report in reports:
+        for item in report.points:
+            for metric in report.metrics:
+                prefill = metric == "ttft"
+                seconds = item.ttft_s if prefill else item.itl_s
+                points.append({
+                    "device": report.device, "strategy": item.strategy_name,
+                    "batch": item.batch_size, "rank_batch": item.batch_per_dp_rank,
+                    "phase": "prefill" if prefill else "decode",
+                    "latency": None if seconds is None else seconds * 1000,
+                    "memory": item.prefill_memory_available_gb if prefill else item.decode_memory_available_gb,
+                    "oom": item.prefill_oom if prefill else item.decode_oom,
+                    "error": item.error if seconds is None else None,
+                    "step": None if prefill or item.decode_step_s is None else item.decode_step_s * 1000,
+                    "tokens": None if prefill else item.average_tokens_per_step,
+                })
+    return {
+        "kind": "strategy", "model": first.model_id, "devices": [r.device for r in reports],
+        "command": first.command, "reports": [strategy_payload(r) for r in reports], "points": points,
+        "limits": {"ttft": first.ttft_sla_ms, "itl": first.itl_sla_ms},
+    }
+
+
 def _point_map(report: StrategyLatencyReport, strategy_name: str) -> dict[int, StrategyLatencyPoint]:
     return {point.batch_size: point for point in report.points if point.strategy_name == strategy_name}
 

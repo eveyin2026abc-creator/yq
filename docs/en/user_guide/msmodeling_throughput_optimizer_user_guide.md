@@ -719,6 +719,43 @@ A ranked table of the best configuration per device under the active SLO constra
 
 For PD Disaggregation and PD Ratio modes, the cross-hardware summary tables contain the corresponding phase-specific or QPS-related columns.
 
+#### Multi-device HTML scatter plots
+
+Pass multiple profiles to `--device` and specify an `--html-file` path. The optimizer writes a standalone HTML report and a JSON file with the same stem. Color identifies the device and marker shape identifies the parallel strategy. Switch axes, filter series, or select a point or table row to inspect a sample.
+
+```bash
+msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_0_6b \
+  --device ATLAS_800_A2_280T_64G ATLAS_950_486T_96G \
+  --num-devices 2 \
+  --tp-sizes 1 2 \
+  --pp-sizes 1 \
+  --input-length 1024 \
+  --output-length 128 \
+  --disagg \
+  --ttft-limit 200 \
+  --tpot-limit 12 \
+  --batch-range 1 32 \
+  --jobs 1 \
+  --html-file multi-device.html
+```
+
+The chart uses the optimizer's returned samples and excludes out-of-memory results. Search may skip candidates or stop early. The chart does not fill gaps. Prefill reports input throughput and TTFT. Decode reports output throughput and TPOT. Capacity planning with `--target-qps` does not support this export.
+
+For fixed strategies and global batches, use `text-generate` with `--strategy`. The following example compares TTFT and ITL across profiles in line or scatter view. A single profile keeps the original strategy report.
+
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
+  --device ATLAS_800_A2_280T_64G ATLAS_950_486T_96G \
+  --strategy tp=1,dp=2 \
+  --strategy tp=2 \
+  --input-length 1024 \
+  --num-queries 2 4 8 16 32 64 \
+  --metrics ttft,itl \
+  --ttft-limit 200 \
+  --tpot-limit 5 \
+  --html-file strategies.html
+```
+
 #### Terminal Sweep Curves (Single Device)
 
 When exactly one device profile is evaluated, the optimizer can render **terminal ASCII scatter plots** after the sweep completes. These plots help inspect how throughput relates to concurrency and latency across parallel configurations.
@@ -734,7 +771,7 @@ Plots are produced for all three optimizer modes:
 
 Notes:
 
-- Terminal curves are **not** printed when multiple `--device` values are used. Use cross-hardware summary tables instead.
+- Terminal curves are **not** printed when multiple `--device` values are used. Use the cross-hardware summary tables or the HTML report.
 - Curve points exclude OOM/insufficient-memory configurations. They are **not** filtered by TTFT/TPOT SLO limits. Therefore, the plots show the full valid sweep while tables still report SLO-constrained bests.
 - Rendering uses the optional `plotext` dependency. If `plotext` is unavailable or plotting fails, optimization results are still printed and a warning is logged.
 

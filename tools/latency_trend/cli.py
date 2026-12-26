@@ -21,10 +21,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import shlex
 import sys
 from pathlib import Path
 
+from serving_cast.service.device_comparison import format_command as _format_command
 from tools.latency_trend.report import LatencyReport, render_html, report_payload
 from tools.latency_trend.strategy_report import render_strategy_html, strategy_payload
 from tools.latency_trend.sweep import (
@@ -58,7 +58,8 @@ def build_parser(*, command_name: str = "latency-trend") -> argparse.ArgumentPar
         default="1,2,4,8,16,32,64",
         help=argparse.SUPPRESS,
     )
-    parser.add_argument("--device", default="TEST_DEVICE")
+    parser.add_argument("--device", "--devices", nargs="+", action="extend",
+                        help="Hardware profiles to compare with --strategy. Default: TEST_DEVICE.")
     parser.add_argument("--phase", choices=("decode", "prefill"), default="decode")
     parser.add_argument("--query-length", type=int, default=None)
     parser.add_argument("--context-length", type=int, default=None)
@@ -132,26 +133,6 @@ def _parse_batch_sizes(text: str) -> list[int]:
     return sizes
 
 
-def _format_command(arguments: list[str]) -> str:
-    """Format a copyable command with one option group per line."""
-    quoted = [shlex.quote(item) for item in arguments]
-    if len(quoted) <= 4:
-        return " ".join(quoted)
-    lines = [" ".join(quoted[:4])]
-    group: list[str] = []
-    for token in quoted[4:]:
-        if token.startswith("--") and group:
-            lines[-1] += " \\"
-            lines.append("  " + " ".join(group))
-            group = [token]
-        else:
-            group.append(token)
-    if group:
-        lines[-1] += " \\"
-        lines.append("  " + " ".join(group))
-    return "\n".join(lines)
-
-
 def _batch_sizes_from_args(args: argparse.Namespace) -> list[int]:
     sizes = list(args.num_queries) if args.num_queries is not None else _parse_batch_sizes(args.batch_sizes)
     if not sizes:
@@ -171,7 +152,7 @@ def config_from_args(args: argparse.Namespace) -> SweepConfig:
     return SweepConfig(
         model_id=args.model_id,
         batch_sizes=_batch_sizes_from_args(args),
-        device=args.device,
+        device=(args.device or ["TEST_DEVICE"])[0],
         phase=args.phase,
         query_length=query_length,
         context_length=context_length,
@@ -299,20 +280,23 @@ def main(argv: list[str] | None = None, *, command_name: str = "latency-trend") 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
+        _validated_html_path(args.output)
         strategies = strategies_from_args(args)
         batch_sizes = _batch_sizes_from_args(args)
     except (ValueError, argparse.ArgumentTypeError) as exc:
         parser.error(str(exc))
+    devices = list(dict.fromkeys(args.device or ["TEST_DEVICE"]))
+    if len(devices) > 1 and not strategies:
+        parser.error("Multiple devices require --strategy or --strategy-file")
     args.num_queries = batch_sizes
     if strategies:
         command_argv = list(argv) if argv is not None else sys.argv[1:]
         command = _format_command(["msmodeling", "inference", command_name, *command_argv])
-        report = run_strategy_comparison(
+        options = dict(
             model_id=args.model_id,
             batch_sizes=batch_sizes,
             input_length=args.input_length,
             strategies=strategies,
-            device=args.device,
             quantize_linear=args.quantize_linear,
             performance_model=args.performance_model,
             num_hidden_layers=args.num_hidden_layers,
@@ -321,6 +305,19 @@ def main(argv: list[str] | None = None, *, command_name: str = "latency-trend") 
             command=command,
             metrics=[part.strip() for part in args.metrics.split(",") if part.strip()],
         )
+        if len(devices) > 1:
+            import tensor_cast.device_profiles  # noqa: F401  (register device profiles)
+            from cli.utils import check_device_targets
+            from serving_cast.service.device_comparison import write_comparison
+            from tools.latency_trend.strategy_report import comparison_payload
+
+            targets = argparse.Namespace(device=devices, num_devices=max(s.num_devices for s in strategies))
+            if check_device_targets(targets, logging.getLogger(__name__)) is None:
+                parser.error("Invalid device selection for the requested strategies")
+            reports = [run_strategy_comparison(device=device, **options) for device in devices]
+            write_comparison(args.output, comparison_payload(reports))
+            return 0
+        report = run_strategy_comparison(device=devices[0], **options)
         try:
             html_path, json_path = write_strategy_report(report, args.output)
         except ValueError as exc:
