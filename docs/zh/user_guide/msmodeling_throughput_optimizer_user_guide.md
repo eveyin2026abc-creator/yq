@@ -607,6 +607,28 @@ python -m cli.inference.throughput_optimizer deepseek-ai/DeepSeek-V4-Flash \
 - 在容量规划模式下，`--tp-sizes`、`--pp-sizes`、`--ep-sizes` 等参数仍用于搜索实例内的并行配置。
 - 容量规划模式下 `--device` 只取第一个设备；传入多个设备时会在日志中给出告警。
 
+### 2.6 使用 Excel 调整 Roofline 算子利用率
+
+以下命令在仓库根目录运行，使用默认的 `analytic` 和单一设备型号。支持 PD 混部和 PD 单阶段。这里用单阶段 Prefill（`--disagg --ttft-limit`）演示，单阶段 Decode 使用 `--disagg --tpot-limit`。
+
+**1. 导出基线。** 可直接搜索并导出最佳候选，终端会提示导出的并行配置和每副本批量。
+
+```bash
+python -m cli.inference.throughput_optimizer tests/assets/model_config/qwen3_dense_0_6b --device TEST_DEVICE --num-devices 2 --tp-sizes 1 2 --batch-range 1 2 --input-length 16 --output-length 4 --disagg --ttft-limit 1000 --export-op-efficiency search-baseline.xlsx
+```
+
+若计划按调用导入，先将导出命令中的候选固定下来。以下按实测最优配置举例，将搜索范围改为 `--tp-sizes 1 --batch-range 2 2`。也可用相同配置的 `text_generate` [导出基线](msmodeling_tensor_cast_user_guide.md#导出和覆盖-roofline-算子利用率)，按调用导入要求两次运行的调用结构一致。
+
+**2. 回填新值。** 将基线另存为 `search-tuned.xlsx`，按 [TensorCast 填写规则](msmodeling_tensor_cast_user_guide.md#导出和覆盖-roofline-算子利用率)填写三种利用率的新值。按算子名导入时，每个完整算子名的同一利用率填一处即可。
+
+**3. 导入重算并查看结果。** 按算子名导入可继续搜索并行和并发，输出重算后最佳候选的一份 Excel。
+
+```bash
+python -m cli.inference.throughput_optimizer tests/assets/model_config/qwen3_dense_0_6b --device TEST_DEVICE --num-devices 2 --tp-sizes 1 2 --batch-range 1 2 --input-length 16 --output-length 4 --disagg --ttft-limit 1000 --op-efficiency-profile search-tuned.xlsx --op-efficiency-match operator --export-op-efficiency search-result.xlsx
+```
+
+按调用导入时，使用与基线一致的固定配置，例如 `--tp-sizes 1 --batch-range 2 2`，并省略 `--op-efficiency-match operator`。只看终端时可省略 `--export-op-efficiency`。对照覆盖生效摘要及最优配置的吞吐量、时延和并发，结果工作簿保留默认值和覆盖值。多候选时，终端提示 `Exporting operator efficiency workbook for best configuration` 及对应配置，无可行候选时跳过导出。
+
 ## 3 结果说明
 
 命令执行成功后，终端会先打印输入配置和最优配置摘要，随后展示候选并行配置表。输出指标包括吞吐量、TTFT、TPOT、并发度，以及模式相关字段（如 QPS 或 PD 配比）。例如 2.1 PD 混部场景输出：
@@ -647,7 +669,17 @@ Top 4 Aggregation Configurations:
 - `TTFT` / `TPOT`：首 token 延迟与每输出 token 时间。PD 分离 Prefill 行的 `TTFT` 为**请求加权排空平均**（整个候选批次同时到达、按波次依次排空时各请求完成时间的加权平均），随并发增长——并发越大排队越久，`--ttft-limit` 据此剪枝并发搜索。
 - `Throughput (token/s)`：当前阶段的 token 速率；PD 分离 Prefill 统计输入 token/s，Decode 和聚合模式统计输出 token/s。
 
-PD 分离 Prefill 在 PP=1 时，`token/s` 和 QPS 统一使用请求加权 TTFT 作为时间基准：`token/s = total_input_tokens ÷ TTFT × 1000`，`QPS = concurrency ÷ TTFT × 1000`。因此固定输入长度时，`QPS = token/s ÷ input_length`。整段 Prefill 的 `prefill_phase_makespan_ms` 仍保留作诊断，不用于 PP=1 的吞吐和 QPS。PP>1 继续使用稳态吞吐口径。
+PD 分离 Prefill 在 PP=1 时按整段耗时计算输入吞吐，`token/s = total_input_tokens × 1000 / prefill_phase_makespan_ms`。分子包含前缀缓存命中的输入 token，分母包含全部波次及一次服务开销。平均 TTFT 仍用于 SLO 和 `QPS = concurrency × 1000 / TTFT`。多波次时不能直接用 `token/s ÷ input_length` 推算 QPS。PP>1 继续使用稳态吞吐口径。
+
+与 [vLLM benchmark](https://github.com/vllm-project/vllm/blob/main/vllm/benchmarks/serve.py) 对账时，分子和分母必须对应同一批工作。在线压测按成功请求的完整输入、实际输出分别除以整场压测时间，两者相加得到总 token 吞吐。仿真各模式的时间范围如下。
+
+| 模式 | 计入的 token | 计时范围 |
+| --- | --- | --- |
+| PD 混部 | 全批输出，含首 token | 从开始处理到最后一个请求完成 |
+| PD 分离 Prefill | 完整输入，含命中前缀和图片占位 token | PP=1 用全部波次，PP>1 用一个稳态波次 |
+| PD 分离 Decode | 每步预期输出，投机解码只计预期接受量和额外生成的 token | PP=1 用一步，PP>1 用一个稳态波次，服务开销每次计一次 |
+
+单阶段吞吐不能直接当作端到端吞吐。Web UI 的混部输入吞吐使用实际采样的平均输入长度，PD 配对吞吐按两端可持续的较低请求速率估算上限。变长或含图片的结果可带 `mean_input_tokens`，PD 配比曲线使用引擎返回的 `token/s_d`。显存不足的无效候选吞吐记为 0。
 
 成功标准：
 
@@ -906,7 +938,7 @@ Model & Quantization Options:
                         Set a separate quantization type for non-expert linear layers, such as attention projections, dense MLP layers, and shared experts, while routed MoE experts keep --quantize-linear-action. This option is mainly intended for DeepSeek V4-style MoE models. (default: DISABLED)
   --mxfp4-group-size mxfp4_GROUP_SIZE
                         Group size for mxfp4 quantization (default: 32)
-  --quantize-attention-action {DISABLED,INT8,FP8,HIF8}
+  --quantize-attention-action {DISABLED,INT8,FP8,HIF8,MXFP8,MXFP4}
                         Quantize the KV cache with the given action (default: DISABLED)
   --tp-sizes [TP_SIZES ...]
                         Enable TP search. Optional explicit TP sizes. If no value is provided, defaults to powers of 2 up to world_size. (default: None)
@@ -1029,7 +1061,7 @@ KV Cache Offload Options:
 | --quantize-linear-action | Model & Quantization Options | 可选 | 指定线性层量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`W8A16_STATIC`、`W8A8_STATIC`、`W4A8_STATIC`、`W8A16_DYNAMIC`、`W8A8_DYNAMIC`、`W4A8_DYNAMIC`、`FP8`、`W4A4_MXFP`、`W4A8_MXFP`、`W8A8_MXFP`、`HIF8`。<br>3. 默认值：`W8A8_DYNAMIC`。<br>4. draft 自有 Linear 不量化。<br>5. 取值大小写及下划线/连字符写法均可，例如 `W8A8_DYNAMIC` 与 `w8a8-dynamic`、`DISABLED` 与 `disabled`。 |
 | --quantize-non-expert-linear-action | Model & Quantization Options | 可选 | 为 attention 投影、dense MLP、shared experts 等非 expert 线性层指定独立量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`W8A16_STATIC`、`W8A8_STATIC`、`W4A8_STATIC`、`W8A16_DYNAMIC`、`W8A8_DYNAMIC`、`W4A8_DYNAMIC`、`FP8`、`W4A4_MXFP`、`W4A8_MXFP`、`W8A8_MXFP`、`HIF8`。<br>3. 默认值：`DISABLED`。<br>4. 主要用于 DeepSeek V4 风格 MoE 模型；路由 MoE experts 仍使用 `--quantize-linear-action`。<br>5. 取值大小写及下划线/连字符写法均可，例如 `DISABLED` 与 `disabled`。 |
 | --mxfp4-group-size | Model & Quantization Options | 可选 | 指定 mxfp4 量化的 group size。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`32`。 |
-| --quantize-attention-action | Model & Quantization Options | 可选 | 指定 KV cache 量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`INT8`、`FP8`、`HIF8`。<br>3. 默认值：`DISABLED`。<br>4. 取值大小写及下划线/连字符写法均可，例如 `DISABLED` 与 `disabled`、`INT8` 与 `int8`。 |
+| --quantize-attention-action | Model & Quantization Options | 可选 | 指定 KV cache 量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`INT8`、`FP8`、`HIF8`、`MXFP8`、`MXFP4`。<br>3. 默认值：`DISABLED`。<br>4. 取值大小写及下划线/连字符写法均可，例如 `DISABLED` 与 `disabled`、`INT8` 与 `int8`。 |
 | --tp-sizes | Model & Quantization Options | 可选 | 启用 TP 搜索，并可显式指定 TP 取值范围。<br>1. 类型：List[Int]。<br>2. 取值范围：正整数列表。<br>3. 默认值：`None`；仅传入参数但不指定取值时，默认搜索不超过 `world_size` 的 2 的幂。 |
 | --ep-sizes | Model & Quantization Options | 可选 | 启用 EP 搜索，并可显式指定 EP 取值范围。<br>1. 类型：List[Int]。<br>2. 取值范围：正整数列表。<br>3. 默认值：`None`；仅传入参数但不指定取值时，默认搜索不超过 `world_size` 的 2 的幂。 |
 | --moe-dp-sizes | Model & Quantization Options | 可选 | 启用 MOE-DP 搜索，并可显式指定 MOE-DP 取值范围。<br>1. 类型：List[Int]。<br>2. 取值范围：正整数列表。<br>3. 默认值：`None`；仅传入参数但不指定取值时，默认搜索不超过 `world_size` 的 2 的幂。 |
@@ -1170,10 +1202,10 @@ PD 配比模式使用 QPS（Queries Per Second，每秒查询数）作为匹配 
 
   其中：
   - `p_concurrency`：Prefill 阶段的总并发数；PD 配比模式按 `batch_size × DP` 计算
-  - `prefill_phase_makespan_ms`：Prefill 阶段全部请求完成的总时长，保留为诊断列；PP>1 的稳态吞吐不可用时也作为兜底
+  - `prefill_phase_makespan_ms`：全部请求完成 Prefill 的总时长，用作 PP=1 的 token 吞吐分母和 PP>1 稳态吞吐不可用时的兜底
   - PP>1（流水线并行）行：吞吐列按稳态波次间隔计算，P QPS 相应取 `token/s / input_length`（完整 prompt token 口径，与吞吐分子一致；prefix cache 命中时吞吐分子仍计完整输入，分母不得用 cache-miss 长度 `effective_input_length`）
 
-  PP=1 的 Prefill 吞吐和 P QPS 都以请求加权平均 `ttft` 为时间基准：`吞吐 = total_input_tokens × 1000 / ttft`，`P QPS = p_concurrency × 1000 / ttft`。该路径将整个候选批次建模为同时到达，使用各波次请求累计完成时间的请求加权平均作为 `ttft`。该值包含候选批次内部的等待，但不等于整个阶段的完成时长，也不代表最慢请求的 TTFT。`prefill_phase_makespan_ms` 保留为诊断列；PP>1 使用稳态吞吐计算 QPS，稳态吞吐不可用时可回退到 phase makespan。
+  PP=1 的 P QPS 使用各波次累计完成时间按请求数加权得到的平均 `ttft`。Prefill 输入吞吐使用全部波次完成所需的总时长。PP>1 的 P QPS 仍按稳态吞吐计算。
 
 - **Decode QPS（D QPS）**：
 

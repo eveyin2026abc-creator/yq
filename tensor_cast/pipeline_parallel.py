@@ -32,7 +32,7 @@ from .core.input_generator import collect_cache_inventory, collect_cache_memory
 from .core.user_config import UserInputConfig
 from .device import DeviceProfile
 from .model_config import ModelConfig, ParallelConfig
-from .memory_accounting import CacheMemoryInventory
+from .memory_accounting import CacheMemoryInventory, ple_ngram_bytes_for_root
 from .performance_model.memory_tracker import MemoryTracker
 from .performance_model.utils import bytes_of_tensor
 from .runtime import Runtime
@@ -198,6 +198,11 @@ def _exact_division(numerator: int, denominator: int, field_name: str) -> int:
     return numerator // denominator
 
 
+def _pipeline_rank_stride(parallel_config: ParallelConfig) -> int:
+    # Dense ranks are ordered as (DP, PP, PCP, TP); DCP is a slice of TP.
+    return parallel_config.prefill_context_parallel_size * parallel_config.tensor_parallel_size
+
+
 def _derive_stage_local_rank(
     parallel_config: ParallelConfig,
     pp_size: int,
@@ -210,17 +215,16 @@ def _derive_stage_local_rank(
     if parallel_config.rank < 0 or parallel_config.rank >= parallel_config.world_size:
         raise ValueError(f"rank ({parallel_config.rank}) must be in [0, {parallel_config.world_size}).")
 
-    inner_parallel_size = parallel_config.tensor_parallel_size
-    stage_group_size = pp_size * inner_parallel_size
+    stage_stride = _pipeline_rank_stride(parallel_config)
+    stage_group_size = pp_size * stage_stride
     if parallel_config.world_size % stage_group_size != 0:
         raise ValueError(
             f"world_size ({parallel_config.world_size}) must be divisible by "
-            f"pipeline_parallel_size ({pp_size}) * inner_parallel_size ({inner_parallel_size})."
+            f"pipeline_parallel_size ({pp_size}) * stage rank stride ({stage_stride})."
         )
 
     outer_rank = parallel_config.rank // stage_group_size
-    inner_rank = parallel_config.rank % inner_parallel_size
-    return outer_rank * inner_parallel_size + inner_rank
+    return outer_rank * stage_stride + parallel_config.rank % stage_stride
 
 
 def _stage_boundary_ranks(parallel_config: ParallelConfig, stage_id: int) -> tuple[int, int]:
@@ -243,20 +247,9 @@ def _dense_rank_for_pipeline_stage(parallel_config: ParallelConfig, stage_id: in
     if stage_local_rank < 0 or stage_local_rank >= local_world_size:
         raise ValueError(f"stage-local rank ({stage_local_rank}) must be in [0, {local_world_size}).")
 
-    tensor_parallel_size = parallel_config.tensor_parallel_size
-    data_parallel_size = parallel_config.data_parallel_size
-    ranks_per_outer_group = data_parallel_size * tensor_parallel_size
-    if local_world_size % ranks_per_outer_group != 0:
-        raise ValueError(
-            f"pipeline stage world size ({local_world_size}) must be divisible by "
-            f"data_parallel_size ({data_parallel_size}) * tensor_parallel_size ({tensor_parallel_size})."
-        )
-
-    outer_rank, rank_in_outer_group = divmod(stage_local_rank, ranks_per_outer_group)
-    data_parallel_rank, tensor_parallel_rank = divmod(rank_in_outer_group, tensor_parallel_size)
-    return (
-        (outer_rank * data_parallel_size + data_parallel_rank) * pp_size + stage_id
-    ) * tensor_parallel_size + tensor_parallel_rank
+    stage_stride = _pipeline_rank_stride(parallel_config)
+    outer_rank, inner_rank = divmod(stage_local_rank, stage_stride)
+    return (outer_rank * pp_size + stage_id) * stage_stride + inner_rank
 
 
 _LAYER_METADATA_FIELDS = (
@@ -484,31 +477,13 @@ def build_stage_parallel_config(
         world_size=local_world_size,
         rank=local_rank,
         tensor_parallel_size=parallel_config.tensor_parallel_size,
-        data_parallel_size=_exact_division(
-            local_world_size,
-            parallel_config.tensor_parallel_size,
-            "data_parallel_size",
-        ),
         pipeline_parallel_size=1,
         source_pipeline_parallel_size=parallel_config.source_pipeline_parallel_size,
+        prefill_context_parallel_size=parallel_config.prefill_context_parallel_size,
+        decode_context_parallel_size=parallel_config.decode_context_parallel_size,
         o_proj_tensor_parallel_size=parallel_config.o_proj_tensor_parallel_size,
-        o_proj_data_parallel_size=_exact_division(
-            local_world_size,
-            parallel_config.o_proj_tensor_parallel_size,
-            "o_proj_data_parallel_size",
-        ),
         mlp_tensor_parallel_size=parallel_config.mlp_tensor_parallel_size,
-        mlp_data_parallel_size=_exact_division(
-            local_world_size,
-            parallel_config.mlp_tensor_parallel_size,
-            "mlp_data_parallel_size",
-        ),
         lmhead_tensor_parallel_size=parallel_config.lmhead_tensor_parallel_size,
-        lmhead_data_parallel_size=_exact_division(
-            local_world_size,
-            parallel_config.lmhead_tensor_parallel_size,
-            "lmhead_data_parallel_size",
-        ),
         embedding_parallel=parallel_config.embedding_parallel,
         expert_parallel_size=expert_parallel_size,
         moe_tensor_parallel_size=moe_tensor_parallel_size,
@@ -980,6 +955,21 @@ class _PipelineTransferRunResult:
     peak_memory_usage_bytes: float
 
 
+def _stage_device_weight_bytes(stage: "PipelineStageModel") -> int:
+    """Device-resident weight bytes for one pipeline stage.
+
+    PLE (per-layer embedding) n-gram tables are host-resident at deployment, so
+    their bytes must not count against the stage's device weight budget — the
+    same exclusion ``ModelRunner._apply_ple_ngram_budget_exclusion`` applies to
+    the per-rank budget. Excluding them here keeps every downstream consumer
+    consistent: stage memory breakdown, peak memory and the
+    ``PipelineStageProfile`` consumed by the ServingCast PP wave scheduler.
+    """
+    raw_weight_bytes = int(getattr(stage, "weight_size", 0))
+    model = getattr(stage, "model", stage)
+    return max(raw_weight_bytes - ple_ngram_bytes_for_root(model), 0)
+
+
 class StageRunner:
     """Run one PipelineStageModel under Runtime and MemoryTracker."""
 
@@ -1037,7 +1027,7 @@ class StageRunner:
             runtime_observer(runtime)
 
         memory = memory_tracker.get_forward_memory_summary()
-        stage_weight_bytes = int(self.stage.weight_size)
+        stage_weight_bytes = _stage_device_weight_bytes(self.stage)
         return _PipelineStageRunResult(
             stage_spec=self.stage_spec,
             output=output,

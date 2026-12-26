@@ -94,6 +94,18 @@ class LinearQuantConfig:
     high-precision dtype (fp16, bf16, fp32) for simplicity. Use-case for quantized
     output is not common."""
 
+    dynamic_quant_out_dtype: torch.dtype = torch.int8
+    """Payload dtype emitted by simulated symmetric activation quantization."""
+
+    def clone_qparams(self):
+        """Make the scale and offset buffers private to a materialized Linear."""
+        qparams = {
+            name: tensor.clone()
+            for name in ("weight_scale", "weight_offset", "activation_scale", "activation_offset")
+            if (tensor := getattr(self, name)) is not None
+        }
+        return dataclasses.replace(self, **qparams) if qparams else self
+
     def __post_init__(self):
         if self.quant_type == LinearQuantType.HIF8:
             self._validate_hif8()
@@ -218,6 +230,10 @@ class AttentionQuantConfig:
         """HIF8 storage with BF16 compute, independent of Linear quantization."""
         return self.quant_type == AttentionQuantType.HIF8
 
+    @property
+    def is_mxfp_kv(self) -> bool:
+        return self.quant_type in (AttentionQuantType.MXFP8, AttentionQuantType.MXFP4)
+
     def get_quant_dtype(self) -> torch.dtype:
         return get_torch_dtype_from_quant_type(self.quant_type)
 
@@ -260,6 +276,14 @@ class QuantConfig:
     # TODO: our quant config should be compatible with multiple scenarios.
     #  Get some attr from the quant config instance from config.json
     ori_quant_config: QuantizationConfigMixin = None
+
+    linear_overrides: Dict[str, Optional[LinearQuantConfig]] = dataclasses.field(default_factory=dict)
+    """Exact normalized Linear names imported from JSON; None explicitly disables quantization."""
+    linear_overrides_from_description: bool = False
+    required_linear_exclusions: List[str] = dataclasses.field(default_factory=list)
+
+    linear_override_representatives: Dict[str, str] = dataclasses.field(default_factory=dict, repr=False, compare=False)
+    """Logical JSON target -> original path of its representative."""
 
     def __post_init__(self):
         if self.modules_to_not_convert is None:
@@ -567,6 +591,17 @@ class MtpConfig:
     # None for auto mode, we would use the last decoder layer
     # class name as the mtp block module name
     mtp_block_module_name: Optional[str] = None
+    num_speculative_tokens: Optional[int] = None
+
+    @property
+    def speculative_token_count(self) -> int:
+        """Return rollout length independently of the checkpoint's block count."""
+        if self.num_speculative_tokens is None:
+            return self.num_mtp_layers
+        count = max(int(self.num_speculative_tokens), 0)
+        if count and self.num_mtp_layers <= 0:
+            raise ValueError("A positive MTP rollout requires at least one physical layer")
+        return count
 
 
 @dataclasses.dataclass
@@ -731,6 +766,7 @@ class ModelConfig:
     is_compile_enabled: bool = False
     """Whether the model will be compiled after construction. Compiled MTP layers
     must run directly because region replay can lose its begin marker."""
+    device_name: Optional[str] = None
 
     def __post_init__(self):
         # TODO: Use Pydantic to add data validation.

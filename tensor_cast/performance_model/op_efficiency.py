@@ -12,6 +12,7 @@
 
 import hashlib
 import json
+import sys
 from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from types import MappingProxyType
 STAT_KEY = "op_efficiency"
 EFFICIENCY_COMPONENTS = ("compute", "memory", "communication")
 OUTSIDE_LAYER_TYPE = "outside_layers"
+EfficiencyKey = tuple[str, int] | str
 
 
 class OpEfficiencyWorkbookError(ValueError):
@@ -36,12 +38,21 @@ class OpEfficiencyContext:
     memory_applied: bool = False
     communication_override: float | None = None
     communication_default: float | None = None
+    includes_static_cost: bool = True
 
     def communication_efficiency(self, default, payload_bytes):
         if not payload_bytes:
             return default
         self.communication_default = default
         return default if self.communication_override is None else self.communication_override
+
+    @property
+    def uses_dynamic_only_override(self):
+        return not self.includes_static_cost and (
+            (self.compute_applied and self.compute_source == "override")
+            or (self.memory_applied and self.memory_source == "override")
+            or (self.communication_default is not None and self.communication_override is not None)
+        )
 
     def statistics(self, device_profile):
         resources = (
@@ -68,16 +79,25 @@ class OpEfficiencyContext:
 @dataclass(frozen=True)
 class OpEfficiencyProfile:
     device: str
-    overrides: Mapping[tuple[str, int], tuple[float | None, float | None, float | None]]
-    cells: Mapping[tuple[tuple[str, int], str], str]
+    overrides: Mapping[EfficiencyKey, tuple[float | None, float | None, float | None]]
+    cells: Mapping[tuple[EfficiencyKey, str], str]
+    match: str = "invocation"
+    includes_static_cost: bool = True
 
     def __post_init__(self):
         object.__setattr__(self, "overrides", MappingProxyType(dict(self.overrides)))
         object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
 
+    def key_for(self, info):
+        if self.match == "operator":
+            return str(info.func)
+        return getattr(info, "op_efficiency_key", None)
+
     def resolve(self, key, device_profile):
         compute, memory, communication = self.overrides.get(key, (None, None, None))
-        return resolve_efficiencies(device_profile, compute, memory, communication)
+        return resolve_efficiencies(
+            device_profile, compute, memory, communication, includes_static_cost=self.includes_static_cost
+        )
 
 
 def operator_signature(info):
@@ -113,6 +133,61 @@ def is_report_operator(info):
     return not str(info.func).startswith("tensor_cast._internal_")
 
 
+class OpEfficiencySummary:
+    """Count imported fields and affected calls without building a timeline."""
+
+    def __init__(self, profile):
+        self.profile = profile
+        self.matched = set()
+        self.applied_fields = set()
+        self.applied_calls = 0
+
+    def observe(self, runtime):
+        for event in runtime.event_list:
+            info = event.op_invoke_info
+            result = event.perf_results.get("analytic")
+            if result is None or not is_report_operator(info):
+                continue
+            key = self.profile.key_for(info)
+            statistics = result.statistics.get(STAT_KEY, {})
+            applied = False
+            for component in EFFICIENCY_COMPONENTS:
+                field = (key, component)
+                if field not in self.profile.cells:
+                    continue
+                self.matched.add(field)
+                if statistics.get(component, {}).get("source") == "override":
+                    self.applied_fields.add(field)
+                    applied = True
+            self.applied_calls += applied
+
+    def counts(self):
+        return (
+            len(self.profile.cells),
+            len(self.applied_fields),
+            self.applied_calls,
+            self.profile.cells.keys() - self.matched,
+            self.matched - self.applied_fields,
+        )
+
+    def print_info(self, profile_path, *, candidate=""):
+        configured, applied, calls, unmatched, unused = self.counts()
+        mode = " [match=operator]" if self.profile.match == "operator" else ""
+        print(
+            f"Operator efficiency overrides{mode}: {configured} configured, {applied} applied to {calls} calls, "
+            f"{len(unmatched)} unmatched, {len(unused)} matched but unused.{candidate}"
+        )
+        for fields, reason in (
+            (unmatched, "not matched"),
+            (unused, "matched but not used"),
+        ):
+            for field in sorted(fields, key=self.profile.cells.__getitem__):
+                print(
+                    f"{profile_path}: {self.profile.cells[field]}: {reason}",
+                    file=sys.stderr,
+                )
+
+
 def layer_invocations(invocations):
     """Yield full layer boundaries over the expanded Runtime replay stream."""
     import torch
@@ -141,13 +216,14 @@ def layer_invocations(invocations):
         raise OpEfficiencyWorkbookError(f"Missing end marker for layer {layer[0]}")
 
 
-def resolve_efficiencies(device_profile, compute=None, memory=None, communication=None):
+def resolve_efficiencies(device_profile, compute=None, memory=None, communication=None, *, includes_static_cost=True):
     return OpEfficiencyContext(
         device_profile.compute_efficiency if compute is None else compute,
         device_profile.memory_efficiency if memory is None else memory,
         "device_default" if compute is None else "override",
         "device_default" if memory is None else "override",
         communication_override=communication,
+        includes_static_cost=includes_static_cost,
     )
 
 

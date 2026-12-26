@@ -56,7 +56,8 @@ def _steady_pp_prefill_request_qps(row: pd.Series) -> Optional[float]:
 
     PP>1 prefill throughput is anchored on the steady wave interval
     (``measured_interval_s``, PR !821), so request QPS derives from
-    ``token/s / input_length`` — the full-prompt token basis. The producer
+    ``token/s / mean_input_tokens`` including image placeholders when present,
+    or ``token/s / input_length`` for fixed text. The producer
     keeps counting the complete prompt in the throughput numerator even with
     prefix cache (``batch_size * dp * input_length``, see
     ``disagg_throughput_optimizer.py`` and the regression
@@ -77,7 +78,7 @@ def _steady_pp_prefill_request_qps(row: pd.Series) -> Optional[float]:
     if pd.isna(pp_size) or int(pp_size) <= 1:
         return None
     token_s = _positive_float(row.get("token/s"))
-    input_length = _positive_float(row.get("input_length"))
+    input_length = _positive_float(row.get("mean_input_tokens")) or _positive_float(row.get("input_length"))
     if token_s is None or input_length is None:
         return None
     return token_s / input_length
@@ -86,8 +87,8 @@ def _steady_pp_prefill_request_qps(row: pd.Series) -> Optional[float]:
 def _compute_disagg_request_qps(row: pd.Series, output_length: Optional[int]) -> Optional[float]:
     """Per-phase request QPS for disaggregation summary rows.
 
-    PP=1 Prefill uses ``concurrency / ttft * 1000`` so request QPS and
-    throughput share the same request-weighted time base. PP>1 Prefill rows
+    PP=1 Prefill QPS uses ``concurrency / ttft * 1000`` independently of
+    the phase duration used for token throughput. PP>1 Prefill rows
     use steady-state ``token/s / input_length`` (full-prompt token basis of
     the throughput numerator); if those operands are unavailable, they fall
     back to ``concurrency / prefill_phase_makespan_ms * 1000`` when that
@@ -175,8 +176,9 @@ def rank_optimizer_result_rows(df: pd.DataFrame, data_config) -> pd.DataFrame:
     work["_throughput"] = _numeric_result_column(work, "token/s", float("-inf"))
     parallel = work.get("parallel", pd.Series("", index=work.index))
     work["_parallel_sort"] = parallel.fillna("").astype(str)
+    result_columns = df.columns.drop("_efficiency_replay", errors="ignore")
     work["_row_stable_id"] = work.apply(
-        lambda row: "|".join(f"{column}={row[column]!r}" for column in df.columns),
+        lambda row: "|".join(f"{column}={row[column]!r}" for column in result_columns),
         axis=1,
     )
     ordered = work.sort_values(
@@ -271,6 +273,7 @@ class OptimizerSummary:
         self._summary_df = None
         self._memory_info: MemoryInfo | None = None
         self.data_config = data_config
+        self.evaluated_max_batched_tokens = getattr(data_config, "max_batched_tokens", None)
         self._search_info = None
         # PP>1 aggregation uses a coarse prefill/decode overlap approximation;
         # Task 5 surfaces this as a result column. Task 4 stores the flag here.
@@ -1347,7 +1350,7 @@ def render_hardware_profile_comparison(device_names: list[str]) -> str:
         parts = []
         for idx in sorted(profile.comm_grid.topologies):
             topology = profile.comm_grid.topologies[idx]
-            eff_bw_gbs = topology.bandwidth_bytes_ps * topology.comm_efficiency / 1e9
+            eff_bw_gbs = topology.transfer_bandwidth_bytes_ps * topology.comm_efficiency / 1e9
             parts.append(_fmt_compact_num(eff_bw_gbs))
         return " | ".join(parts) if parts else "-"
 
@@ -1383,7 +1386,7 @@ def render_hardware_profile_comparison(device_names: list[str]) -> str:
             "  Notes:",
             "  - Cube/Vector Compute: nominal BF16 peak x compute_efficiency (FP16 peak if BF16 unset).",
             "  - HBM BW: nominal HBM bandwidth x memory_efficiency.",
-            "  - Comm BW: effective GB/s per topology (bandwidth_bytes_ps x comm_efficiency / 1e9), in topology order.",
+            "  - Comm BW: base transfer bandwidth x comm_efficiency, in GB/s and topology order.",
             "    Example: 50 x 0.7 = 35 GB/s.",
         ]
     )

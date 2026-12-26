@@ -26,6 +26,7 @@ from torch._subclasses.fake_tensor import FakeTensor
 
 from .. import config as tensor_cast_config  # noqa: F401
 from .. import ops  # noqa: F401
+from ..core.quantization.datatypes import MXFP8_GROUP_SIZE
 from ..device import DeviceProfile, require_hif8_support
 from ..ops.mla import local_mla_phase_token_counts
 from ..utils import HIF8_STORAGE_DTYPE, is_fp8_dtype, performance_dtype, SimFormat
@@ -554,13 +555,61 @@ def _hif8_kv_cache_write_properties(info):
 def _(
     op_invoke_info: OpInvokeInfo,
 ) -> OpInvokeInfo.PerformanceProperties:
-    assert len(op_invoke_info.args) == 4
-    key = op_invoke_info.args[0]
-    value = op_invoke_info.args[1]
-    kv_cache = op_invoke_info.args[2]
+    args = get_named_args(op_invoke_info)
+    properties = op_invoke_info.get_memory_access_properties(exclude_input_ids={"kv_cache"})
+    key, value = args["key"], args["value"]
+    key_scale = args.get("key_scale")
+    cache_dtype = args["kv_cache"].dtype if key_scale is None else None
+    properties.memory_write_bytes = bytes_of_tensor(key, cache_dtype) + bytes_of_tensor(value, cache_dtype)
+    if key_scale is not None:
+        properties.memory_write_bytes += bytes_of_tensor(key_scale)
+        # The separate scale scatter uses block, segment and lane indices.
+        properties.memory_read_bytes += 3 * bytes_of_tensor(args["slot_mapping"])
+        properties.extra_static_cost_count = 1
+    return properties
 
-    properties = op_invoke_info.get_memory_access_properties(exclude_input_ids={2})
-    properties.memory_write_bytes += bytes_of_tensor(key, kv_cache.dtype) + bytes_of_tensor(value, kv_cache.dtype)
+
+def _mxfp_attention_properties(info, args):
+    query, key = args["query"], args["key"]
+    seq_lens, query_lens = args["seq_lens_values"], args["query_lens_values"]
+    properties = info.get_memory_access_properties(
+        exclude_input_ids={"key", "value", "kv_scale", "value_scale", "block_table", "attention_mask", "schedule"}
+    )
+    page_size, fragment_bytes = key.shape[-2:]
+    payload_bytes = key.size(1) * key.size(2) * fragment_bytes
+    cache_tokens = sum(seq_lens)
+    group_size = MXFP8_GROUP_SIZE
+    v_scale_groups = sum((length + group_size - 1) // group_size for length in seq_lens)
+    table_entries = sum((length + page_size - 1) // page_size for length in seq_lens)
+    _, heads, head_dim = query.shape
+    # K scales run along D. V scales run along the token axis and need a
+    # scale for the last (possibly partial) group of each request.
+    scale_row = key.size(1) * head_dim
+    # Include QFA metadata preparation: reread the lengths and write the first
+    # schedule row. The second row is reserved for backward.
+    schedule_bytes = bytes_of_tensor(args["schedule"]) // 2
+    properties.extra_static_cost_count = 1
+    properties.memory_write_bytes += schedule_bytes
+    properties.memory_read_bytes += (
+        2 * cache_tokens * payload_bytes  # K and V payloads only
+        + cache_tokens * (scale_row // group_size)
+        + v_scale_groups * scale_row
+        + bytes_of_elements(table_entries, args["block_table"].dtype)
+        + schedule_bytes
+        + bytes_of_tensor(args["query_start_loc"])
+        + bytes_of_tensor(args["seq_lens"])
+    )
+    score_elements = heads * sum(q * (s - q) + q * (q + 1) // 2 for q, s in zip(query_lens, seq_lens))
+    if args["attention_mask"] is not None:
+        # Long queries reuse the fixed mask across tiles. Count row reads,
+        # with the mask width bounding the traffic per row.
+        mask_width = args["attention_mask"].size(-1)
+        properties.memory_read_bytes += sum(q * min(q, mask_width) for q in query_lens)
+    _accumulate_compute_ops(properties, query.dtype, mma_ops=4 * score_elements * head_dim)
+    packed = query.dtype == torch.int4
+    _accumulate_compute_ops(properties, torch.float16 if packed else torch.float32, gp_ops=4 * score_elements)
+    # Probability quantization stays inside QFA with the score tiles.
+    _accumulate_compute_ops(properties, torch.float32, gp_ops=score_elements * (2 if packed else 1))
     return properties
 
 
@@ -778,6 +827,39 @@ def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
     num_rows, row_width = _norm_rows_and_width(x)
     properties = op_invoke_info.get_memory_access_properties()
     _accumulate_compute_ops(properties, torch.float32, gp_ops=_rmsnorm_ops(num_rows, row_width))
+    return properties
+
+
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.add_rms_norm.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    # Fused residual add + RMSNorm: one residual add on top of the norm core.
+    x = op_invoke_info.args[0]
+    assert isinstance(x, torch.Tensor)
+    num_rows, row_width = _norm_rows_and_width(x)
+    properties = op_invoke_info.get_memory_access_properties()
+    _accumulate_compute_ops(properties, torch.float32, gp_ops=_rmsnorm_ops(num_rows, row_width) + x.numel())
+    return properties
+
+
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.add_rms_norm2.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    # Same kernel as add_rms_norm; the second output only returns the summed
+    # residual, which the fused kernel already has in registers.
+    x = op_invoke_info.args[0]
+    assert isinstance(x, torch.Tensor)
+    num_rows, row_width = _norm_rows_and_width(x)
+    properties = op_invoke_info.get_memory_access_properties()
+    _accumulate_compute_ops(properties, torch.float32, gp_ops=_rmsnorm_ops(num_rows, row_width) + x.numel())
+    return properties
+
+
+@OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.swiglu.default)
+def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
+    # SiLU(gate) * up in one pass: sigmoid + mul for the gate, then the product.
+    gate = op_invoke_info.args[0]
+    assert isinstance(gate, torch.Tensor)
+    properties = op_invoke_info.get_memory_access_properties()
+    _accumulate_compute_ops(properties, gate.dtype, gp_ops=gate.numel() * 7)
     return properties
 
 
@@ -1110,21 +1192,62 @@ def _(
     return _attention_properties_helper(op_invoke_info, query, key, request_total_seq_lens, query_lens, query.dtype)
 
 
+def _mimo_causal_counts(query, key, block_table, seq_lens, query_lens, window):
+    """Count visible query-key pairs and distinct KV rows. Zero means full history."""
+
+    def visible_pairs(total, queries):
+        # Sum the increasing causal prefix, then the queries with a full window.
+        first = total - queries + 1
+        if not window:
+            return queries * (first + total) // 2
+        if isinstance(total, torch.Tensor):
+            end = total.clamp_max(window)
+            count = (end - first + 1).clamp_min(0)
+        else:
+            end = min(total, window)
+            count = max(0, end - first + 1)
+        return count * (first + end) // 2 + (queries - count) * window
+
+    if query.ndim == 4:
+        batch, queries = query.shape[:2]
+        total = key.size(1)
+        if not queries:
+            return 0, 0
+        rows = min(total, window + queries - 1) if window else total
+        return batch * visible_pairs(total, queries), batch * rows
+
+    if _tensor_value_unavailable(seq_lens) or _tensor_value_unavailable(query_lens):
+        # Bound each query by the window and each request by its addressable cache.
+        tokens = _query_token_count(query)
+        if block_table is None:
+            return tokens * min(window or key.size(0), key.size(0)), key.size(0)
+        batch, capacity = block_table.size(0), block_table.size(1) * key.size(1)
+        window = window or capacity
+        rows = tokens + min(batch, tokens) * (window - 1)
+        return tokens * min(window, capacity), min(batch * capacity, rows)
+
+    # Use int64 before multiplying lengths. The first query reads up to W rows,
+    # and each subsequent query in the same request adds only one new row.
+    total, queries = seq_lens.long(), query_lens.long()
+    pairs = visible_pairs(total, queries)
+    rows = torch.minimum(total, queries + window - 1) if window else total
+    return pairs.sum().item(), rows.masked_fill(queries == 0, 0).sum().item()
+
+
 @OpInvokeInfo.register_op_properties(torch.ops.tensor_cast.mimo_v2_attention.default)
 def _(
     op_invoke_info: OpInvokeInfo,
 ) -> OpInvokeInfo.PerformanceProperties:
-    assert len(op_invoke_info.args) == 12
-    query, key, value = op_invoke_info.args[:3]
-    block_table = op_invoke_info.args[4]
-    request_total_seq_lens = op_invoke_info.args[6]
-    query_lens = op_invoke_info.args[7]
-    qk_head_dim = int(op_invoke_info.args[8])
-    v_head_dim = int(op_invoke_info.args[9])
-    sinks = op_invoke_info.args[10]
-    out_dtype = op_invoke_info.args[11]
+    named = get_named_args(op_invoke_info)
+    window = named.get("sliding_window")
+    query, key, value = named["query"], named["key"], named["value"]
+    block_table = named["block_table"]
+    qk_head_dim = int(named["qk_head_dim"])
+    v_head_dim = int(named["v_head_dim"])
+    sinks = named["sinks"]
+    out_dtype = named["out_dtype"]
     query_lens, request_total_seq_lens = _normalize_query_lens_and_request_total_seq_lens(
-        query, query_lens, request_total_seq_lens
+        query, named["query_lens"], named["seq_lens"]
     )
 
     if query.ndim == 4:
@@ -1132,18 +1255,21 @@ def _(
         batch_size, query_len_per_seq, num_q_heads, actual_qk_head_dim = query.size()
         if actual_qk_head_dim != qk_head_dim:
             raise ValueError("MiMo V2 query head dimension does not match qk_head_dim")
-        key_len_per_seq = key.size(1)
-        context_len_product_sum = batch_size * query_len_per_seq * key_len_per_seq
     else:
         if query.size(-1) % qk_head_dim != 0:
             raise ValueError("MiMo V2 query width must be divisible by qk_head_dim")
         num_q_heads = query.size(-1) // qk_head_dim
-        if _tensor_value_unavailable(request_total_seq_lens) or _tensor_value_unavailable(query_lens):
-            context_len_product_sum = _attention_context_sum_from_metadata(query, key, block_table)
-        else:
-            context_len_product_sum = torch.sum(
-                query_lens.to(request_total_seq_lens.dtype) * request_total_seq_lens
-            ).item()
+
+    if window is not None:
+        context_len_product_sum, cache_tokens = _mimo_causal_counts(
+            query, key, block_table, request_total_seq_lens, query_lens, window
+        )
+    elif query.ndim == 4:
+        context_len_product_sum = batch_size * query_len_per_seq * key.size(1)
+    elif _tensor_value_unavailable(request_total_seq_lens) or _tensor_value_unavailable(query_lens):
+        context_len_product_sum = _attention_context_sum_from_metadata(query, key, block_table)
+    else:
+        context_len_product_sum = torch.sum(query_lens.long() * request_total_seq_lens.long()).item()
 
     bmm1_ops = context_len_product_sum * num_q_heads * qk_head_dim * 2
     bmm2_ops = context_len_product_sum * num_q_heads * v_head_dim * 2
@@ -1151,12 +1277,15 @@ def _(
     softmax_elements = context_len_product_sum + _query_token_count(query) * sink_columns
     softmax_ops = softmax_elements * num_q_heads * 4
 
-    if block_table is None:
+    if block_table is None and window is None:
         properties = op_invoke_info.get_memory_access_properties()
     else:
         properties = op_invoke_info.get_memory_access_properties(exclude_input_ids={1, 2})
         kv_row_elements = key.size(-2) * (qk_head_dim + v_head_dim)
-        if _tensor_value_unavailable(request_total_seq_lens):
+        if window is not None:
+            if key.ndim == 2:
+                kv_row_elements = key.size(-1) + value.size(-1)
+        elif _tensor_value_unavailable(request_total_seq_lens):
             batch_size = int(block_table.size(0))
             max_seq_len = int(block_table.size(1) * key.size(1))
             cache_tokens = batch_size * max_seq_len
@@ -1215,16 +1344,16 @@ def _hif8_kv_attention_properties(info):
 def _(
     op_invoke_info: OpInvokeInfo,
 ) -> OpInvokeInfo.PerformanceProperties:
-    assert len(op_invoke_info.args) == 15
-    query = op_invoke_info.args[0]
-    key = op_invoke_info.args[1]
-    request_total_seq_lens = op_invoke_info.args[6]
-    query_lens = op_invoke_info.args[7]
-    query_scale = op_invoke_info.args[8]
+    named = get_named_args(op_invoke_info)
+    if named.get("value_scale") is not None:
+        return _mxfp_attention_properties(op_invoke_info, named)
+    query, key = named["query"], named["key"]
+    request_total_seq_lens, query_lens = named["seq_lens"], named["query_lens"]
+    query_scale = named["query_scale"]
     is_query_scaled = query_scale is not None and (
         _tensor_value_unavailable(query_scale) or not torch.isclose(query_scale, torch.tensor(1.0))
     )
-    out_dtype = op_invoke_info.args[14]
+    out_dtype = named["out_dtype"]
     query_lens, request_total_seq_lens = _normalize_query_lens_and_request_total_seq_lens(
         query, query_lens, request_total_seq_lens
     )
@@ -2385,6 +2514,25 @@ def _swiglu_epilogue_dtype(op_invoke_info: OpInvokeInfo, out_dtype_arg_index: in
     return out_dtype or torch.bfloat16
 
 
+def _swiglu_clamp_enabled(op_invoke_info: OpInvokeInfo) -> bool:
+    """Return whether this grouped SwiGLU epilogue carries an enabled clamp.
+
+    The kw-only ``swiglu_limit`` defaults to ``None`` on the fused GMM+SwiGLU
+    ops; any explicit limit enables the two clamp comparisons on both gate and
+    up before SiLU/multiply.  The legacy ``grouped_matmul_quant_swiglu.quantized``
+    op instead defaults its positional limit to ``0.0`` and only enables the
+    clamp when the limit is positive.
+    """
+    limit = op_invoke_info.kwargs.get("swiglu_limit")
+    if limit is None and len(op_invoke_info.args) > 8:
+        limit = op_invoke_info.args[8]
+    if limit is None:
+        return False
+    if op_invoke_info.func == torch.ops.tensor_cast.grouped_matmul_quant_swiglu.quantized:
+        return limit > 0
+    return True
+
+
 @dataclass
 class _GroupedMatmulContext:
     x: torch.Tensor
@@ -2470,6 +2618,9 @@ def _swiglu_fusion_properties_helper(
     dtype = config.epilogue_dtype if config.epilogue_dtype is not None else x[0].dtype
     total_swiglu_ops = 0
     total_post_quant_ops = 0
+    # SiLU (~6 FLOPs) + Gate Mul (1 FLOP) = 7 FLOPs per output; an enabled
+    # clamped SwiGLU adds four clamp comparisons (gate/up min/max bounds).
+    swiglu_ops_per_output = 11 if _swiglu_clamp_enabled(op_invoke_info) else 7
     properties = op_invoke_info.get_memory_access_properties()
 
     count = len(x)
@@ -2523,8 +2674,7 @@ def _swiglu_fusion_properties_helper(
 
             if n_total > 0:
                 n_gate = n_total // 2
-                # SiLU (~6 FLOPs) + Gate Mul (1 FLOP) = 7 FLOPs
-                total_swiglu_ops += M * n_gate * 7
+                total_swiglu_ops += M * n_gate * swiglu_ops_per_output
                 if config.post_quant_group_size is not None:
                     group_size = config.post_quant_group_size
                     total_post_quant_ops += 2 * M * n_gate + M * math.ceil(n_gate / group_size)
@@ -2664,13 +2814,12 @@ def _(op_invoke_info: OpInvokeInfo) -> OpInvokeInfo.PerformanceProperties:
         ),
     )
     payload = op_invoke_info.out[0]
-    limit = op_invoke_info.args[8] if len(op_invoke_info.args) > 8 else op_invoke_info.kwargs.get("swiglu_limit", 0.0)
-    # Per-token max reduction, scale, round, clamp/cast; gate/up clamp adds
-    # four comparisons per output activation when enabled by V4 config.
+    # Per-token max reduction, scale, round, and clamp/cast.  Gate/up clamp
+    # comparisons are accounted by _swiglu_fusion_properties_helper above.
     _accumulate_compute_ops(
         properties,
         _swiglu_epilogue_dtype(op_invoke_info, 7),
-        gp_ops=payload.numel() * (5 + (4 if limit > 0 else 0)),
+        gp_ops=payload.numel() * 5,
     )
     return properties
 
@@ -2970,6 +3119,17 @@ def _estimate_default(
     result = _estimate_default_without_static_cost(op_invoke_info, device_profile, op_efficiency=op_efficiency)
     if result.execution_time_s == 0:
         return result
+    # An end-to-end efficiency already includes the operator's static cost.
+    if (
+        op_efficiency is not None
+        and op_efficiency.includes_static_cost
+        and (
+            (op_efficiency.compute_source == "override" and result.statistics[StatsKey.COMPUTE] > 0)
+            or (op_efficiency.memory_source == "override" and result.statistics[StatsKey.MEMORY_ACCESS] > 0)
+        )
+    ):
+        result.statistics["static_cost_time_s"] = 0.0
+        return result
     perf_properties = op_invoke_info.get_perf_properties()
     static_cost_time_s = _estimate_static_cost(perf_properties, device_profile) * (
         1 + perf_properties.extra_static_cost_count
@@ -2982,10 +3142,25 @@ def _estimate_default(
 register_op_estimator(None, None, supports_op_efficiency=True)(_estimate_default)
 
 
-@register_op_estimator(torch.ops.tensor_cast.dynamic_quantize_symmetric.default, None)
+@register_op_estimator(torch.ops.tensor_cast.attention_quant.default, None, supports_op_efficiency=True)
+def _estimate_quantized_attention(info, device_profile, *, op_efficiency=None):
+    args = get_named_args(info)
+    if args.get("value_scale") is not None:
+        dtype = args["query"].dtype
+        peak = _get_device_ops_for_dtype(device_profile.mma_ops, dtype)
+        if peak is None or not math.isfinite(peak) or peak <= 0:
+            raise ValueError(
+                f"MXFP attention requires a positive {performance_dtype(dtype)} MMA rate on {device_profile.name}"
+            )
+    return _estimate_default(info, device_profile, op_efficiency=op_efficiency)
+
+
+@register_op_estimator(torch.ops.tensor_cast.dynamic_quantize_symmetric.default, None, supports_op_efficiency=True)
 def _estimate_dynamic_quantize_symmetric(
     op_invoke_info: OpInvokeInfo,
     device_profile: DeviceProfile,
+    *,
+    op_efficiency=None,
 ) -> PerformanceModel.Result:
     """Estimate dependent reduction and requantization work analytically.
 
@@ -3004,9 +3179,9 @@ def _estimate_dynamic_quantize_symmetric(
     else:
         dims = []
     if not dims:
-        return _estimate_default(op_invoke_info, device_profile)
+        return _estimate_default(op_invoke_info, device_profile, op_efficiency=op_efficiency)
 
-    result = _estimate_default(op_invoke_info, device_profile)
+    result = _estimate_default(op_invoke_info, device_profile, op_efficiency=op_efficiency)
     memory_time_s = result.statistics[StatsKey.MEMORY_ACCESS]
     compute_time_s = result.statistics[StatsKey.COMPUTE]
     if memory_time_s == 0 and compute_time_s == 0:
@@ -3059,21 +3234,46 @@ def _estimate_internal_multistream_anchor(
 @register_op_estimator(torch.ops.tensor_cast.reduce_scatter.default, None, supports_op_efficiency=True)
 @register_op_estimator(torch.ops.tensor_cast.all_to_all.default, None, supports_op_efficiency=True)
 def _estimate_collective_comm(
-    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
+    op_invoke_info: OpInvokeInfo,
+    device_profile: DeviceProfile,
+    *,
+    op_efficiency=None,
+    communication_context=None,
+    fused=False,
 ) -> PerformanceModel.Result:
     from .comm_analytic import CommAnalyticModel
 
     result = _estimate_default_without_static_cost(op_invoke_info, device_profile, op_efficiency=op_efficiency)
-    comm_model = CommAnalyticModel(device_profile, op_efficiency=op_efficiency)
+    context = communication_context or op_efficiency
+    comm_model = CommAnalyticModel(device_profile, op_efficiency=context)
     comm_result = comm_model.process_op(op_invoke_info)
     result.combine(comm_result)
-    result.execution_time_s += device_profile.static_cost.comm_op_cost_s
+    # A dynamic-only fused op pays the launch at the caller, not per subcollective.
+    if not (
+        context is not None
+        and (
+            (fused and context.uses_dynamic_only_override)
+            or (
+                context.includes_static_cost
+                and context.communication_override is not None
+                and comm_result.statistics.get("message_size_bytes", 0) > 0
+            )
+        )
+    ):
+        latency_floor_s = getattr(device_profile.static_cost, "comm_fixed_latency_s", 0.0)
+        if latency_floor_s > 0.0:
+            # Measured eager-dispatch floor: a collective cannot finish faster
+            # than the calibrated per-collective latency, whatever the payload
+            # size. Skipped alongside the static cost when a measured
+            # communication override already bills the real collective cost.
+            result.execution_time_s = max(result.execution_time_s, latency_floor_s)
+        result.execution_time_s += device_profile.static_cost.comm_op_cost_s
     return result
 
 
-@register_op_estimator(torch.ops.tensor_cast.moe_allgather_comm.default, None)
+@register_op_estimator(torch.ops.tensor_cast.moe_allgather_comm.default, None, supports_op_efficiency=True)
 def _estimate_moe_allgather_comm(
-    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile
+    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
 ) -> PerformanceModel.Result:
     """Bill the moe_allgather_token_threshold fast path (issue #660).
 
@@ -3095,7 +3295,7 @@ def _estimate_moe_allgather_comm(
         None,
         payload,
     )
-    gather_result = _estimate_collective_comm(gather_info, device_profile)
+    gather_result = _estimate_collective_comm(gather_info, device_profile, communication_context=op_efficiency)
     return PerformanceModel.Result(
         execution_time_s=gather_result.execution_time_s,
         statistics=_tag_statistics(gather_result.statistics, "moe_allgather"),
@@ -3153,17 +3353,23 @@ def _estimate_pipeline_send_recv(
     efficiency = topology.comm_efficiency
     if op_efficiency is not None:
         efficiency = op_efficiency.communication_efficiency(efficiency, payload_bytes)
-    bandwidth_bytes_ps = topology.bandwidth_bytes_ps * efficiency
+    # PP models one transfer against the tier budget, not a two-rank collective.
+    # This is a modeling assumption, not a measured point-to-point link rate.
+    bandwidth_bytes_ps = topology.transfer_bandwidth_bytes_ps * efficiency
     if bandwidth_bytes_ps <= 0:
         raise ValueError(f"Invalid pipeline transfer bandwidth for topology {topology_idx}: {bandwidth_bytes_ps}.")
 
     transfer_time_s = 0.0
     latency_s = 0.0
     if payload_bytes > 0:
-        latency_s = topology.latency_s
-        transfer_time_s = (
-            getattr(device_profile.static_cost, "comm_op_cost_s", 0.0) + latency_s + payload_bytes / bandwidth_bytes_ps
-        )
+        transfer_time_s = payload_bytes / bandwidth_bytes_ps
+        if (
+            op_efficiency is None
+            or not op_efficiency.includes_static_cost
+            or op_efficiency.communication_override is None
+        ):
+            latency_s = topology.latency_s
+            transfer_time_s += device_profile.static_cost.comm_op_cost_s + latency_s
 
     return PerformanceModel.Result(
         execution_time_s=transfer_time_s,
@@ -3233,27 +3439,42 @@ def _tag_statistics(stats: dict[str, object], prefix: str) -> dict[str, object]:
     return tagged
 
 
-def _combine_linear_all_reduce_results(
-    linear_result: PerformanceModel.Result,
-    comm_result: PerformanceModel.Result,
+def _estimate_fused_linear_all_reduce(
+    linear_info: OpInvokeInfo,
+    comm_info: OpInvokeInfo,
+    device_profile: DeviceProfile,
     overlap_label: str,
     stats_prefix: str,
     time_key: str,
+    *,
+    op_efficiency=None,
 ) -> PerformanceModel.Result:
-    result = PerformanceModel.Result(linear_result.execution_time_s, dict(linear_result.statistics))
-    result.combine(PerformanceModel.Result(comm_result.execution_time_s, dict(comm_result.statistics)))
-    result.statistics = {
+    linear_result = _estimate_default(linear_info, device_profile, op_efficiency=op_efficiency)
+    comm_result = _estimate_collective_comm(comm_info, device_profile, communication_context=op_efficiency, fused=True)
+    launch_s = 0.0
+    if op_efficiency is not None and op_efficiency.uses_dynamic_only_override:
+        # The fused launch precedes both branches; it cannot overlap communication.
+        launch_s = linear_result.statistics.get("static_cost_time_s", 0.0)
+        linear_result.execution_time_s -= launch_s
+        linear_result.statistics["static_cost_time_s"] = 0.0
+    statistics = {
         "overlap_model": overlap_label,
         time_key: linear_result.execution_time_s,
         "all_reduce_time_s": comm_result.execution_time_s,
+        **_tag_statistics(linear_result.statistics, stats_prefix),
+        **_tag_statistics(comm_result.statistics, "all_reduce"),
     }
-    result.statistics.update(_tag_statistics(linear_result.statistics, stats_prefix))
-    result.statistics.update(_tag_statistics(comm_result.statistics, "all_reduce"))
-    return result
+    if launch_s:
+        statistics["static_cost_time_s"] = launch_s
+    return PerformanceModel.Result(
+        max(linear_result.execution_time_s, comm_result.execution_time_s) + launch_s, statistics
+    )
 
 
-@register_op_estimator(torch.ops.tensor_cast.matmul_all_reduce.default, None)
-def _estimate_matmul_all_reduce(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile) -> PerformanceModel.Result:
+@register_op_estimator(torch.ops.tensor_cast.matmul_all_reduce.default, None, supports_op_efficiency=True)
+def _estimate_matmul_all_reduce(
+    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
+) -> PerformanceModel.Result:
     mat1 = op_invoke_info.args[0]
     mat2 = op_invoke_info.args[1]
     rank = op_invoke_info.args[3]
@@ -3265,31 +3486,29 @@ def _estimate_matmul_all_reduce(op_invoke_info: OpInvokeInfo, device_profile: De
         None,
         op_invoke_info.out,
     )
-    mm_result = _estimate_default(mm_info, device_profile)
-
     comm_info = OpInvokeInfo(
         torch.ops.tensor_cast.all_reduce.default,
         (op_invoke_info.out, rank, rank_group),
         None,
         op_invoke_info.out,
     )
-    comm_result = _estimate_collective_comm(comm_info, device_profile)
-
-    result = PerformanceModel.Result(mm_result.execution_time_s, dict(mm_result.statistics))
-    result.combine(PerformanceModel.Result(comm_result.execution_time_s, dict(comm_result.statistics)))
-    result.statistics = {
-        "overlap_model": "max(matmul, all_reduce)",
-        "matmul_time_s": mm_result.execution_time_s,
-        "all_reduce_time_s": comm_result.execution_time_s,
-    }
-    result.statistics.update(_tag_statistics(mm_result.statistics, "matmul"))
-    result.statistics.update(_tag_statistics(comm_result.statistics, "all_reduce"))
-    return result
+    return _estimate_fused_linear_all_reduce(
+        mm_info,
+        comm_info,
+        device_profile,
+        "max(matmul, all_reduce)",
+        "matmul",
+        "matmul_time_s",
+        op_efficiency=op_efficiency,
+    )
 
 
-@register_op_estimator(torch.ops.tensor_cast.static_quant_linear_all_reduce.default, None)
+@register_op_estimator(torch.ops.tensor_cast.static_quant_linear_all_reduce.default, None, supports_op_efficiency=True)
 def _estimate_static_quant_linear_all_reduce(
-    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile
+    op_invoke_info: OpInvokeInfo,
+    device_profile: DeviceProfile,
+    *,
+    op_efficiency=None,
 ) -> PerformanceModel.Result:
     (
         x,
@@ -3310,28 +3529,31 @@ def _estimate_static_quant_linear_all_reduce(
         None,
         op_invoke_info.out,
     )
-    linear_result = _estimate_default(linear_info, device_profile)
-
     comm_info = OpInvokeInfo(
         torch.ops.tensor_cast.all_reduce.default,
         (op_invoke_info.out, rank, rank_group),
         None,
         op_invoke_info.out,
     )
-    comm_result = _estimate_collective_comm(comm_info, device_profile)
-
-    return _combine_linear_all_reduce_results(
-        linear_result,
-        comm_result,
+    return _estimate_fused_linear_all_reduce(
+        linear_info,
+        comm_info,
+        device_profile,
         "max(static_quant_linear, all_reduce)",
         "static_quant_linear",
         "static_quant_linear_time_s",
+        op_efficiency=op_efficiency,
     )
 
 
-@register_op_estimator(torch.ops.tensor_cast.static_quant_linear_int4_all_reduce.default, None)
+@register_op_estimator(
+    torch.ops.tensor_cast.static_quant_linear_int4_all_reduce.default, None, supports_op_efficiency=True
+)
 def _estimate_static_quant_linear_int4_all_reduce(
-    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile
+    op_invoke_info: OpInvokeInfo,
+    device_profile: DeviceProfile,
+    *,
+    op_efficiency=None,
 ) -> PerformanceModel.Result:
     (
         x,
@@ -3352,36 +3574,34 @@ def _estimate_static_quant_linear_int4_all_reduce(
         None,
         op_invoke_info.out,
     )
-    linear_result = _estimate_default(linear_info, device_profile)
-
     comm_info = OpInvokeInfo(
         torch.ops.tensor_cast.all_reduce.default,
         (op_invoke_info.out, rank, rank_group),
         None,
         op_invoke_info.out,
     )
-    comm_result = _estimate_collective_comm(comm_info, device_profile)
-
-    return _combine_linear_all_reduce_results(
-        linear_result,
-        comm_result,
+    return _estimate_fused_linear_all_reduce(
+        linear_info,
+        comm_info,
+        device_profile,
         "max(static_quant_linear_int4, all_reduce)",
         "static_quant_linear_int4",
         "static_quant_linear_int4_time_s",
+        op_efficiency=op_efficiency,
     )
 
 
-@register_op_estimator(torch.ops.tensor_cast.hif8_linear.default, None)
-@register_op_estimator(torch.ops.tensor_cast.grouped_matmul_hif8.default, None)
-@register_op_estimator(torch.ops.tensor_cast.dynamic_quantize_hif8.default, None)
-@register_op_estimator(torch.ops.tensor_cast.quantize_hif8.default, None)
-def _estimate_hif8(info, device_profile):
+@register_op_estimator(torch.ops.tensor_cast.hif8_linear.default, None, supports_op_efficiency=True)
+@register_op_estimator(torch.ops.tensor_cast.grouped_matmul_hif8.default, None, supports_op_efficiency=True)
+@register_op_estimator(torch.ops.tensor_cast.dynamic_quantize_hif8.default, None, supports_op_efficiency=True)
+@register_op_estimator(torch.ops.tensor_cast.quantize_hif8.default, None, supports_op_efficiency=True)
+def _estimate_hif8(info, device_profile, *, op_efficiency=None):
     require_hif8_support(device_profile)
     for dtype, work in info.get_perf_properties().compute_ops.items():
         gp_peak = device_profile.gp_ops.get(dtype, 0)
         if work.gp_ops and (not math.isfinite(gp_peak) or gp_peak <= 0):
             raise ValueError(f"HIF8 simulation requires positive {dtype} GP throughput on {device_profile.name}")
-    result = _estimate_default(info, device_profile)
+    result = _estimate_default(info, device_profile, op_efficiency=op_efficiency)
     result.statistics.update(
         logical_format="hif8",
         storage_dtype="uint8",
@@ -3390,11 +3610,15 @@ def _estimate_hif8(info, device_profile):
     return result
 
 
-@register_op_estimator(torch.ops.tensor_cast.hif8_kv_cache_write.default, None)
-@register_op_estimator(torch.ops.tensor_cast.attention_hif8_kv.default, None)
-@register_op_estimator(torch.ops.tensor_cast.multihead_latent_attention_hif8_kv_with_lse.default, None)
-@register_op_estimator(torch.ops.tensor_cast.multihead_latent_attention_hif8_kv.default, None)
-def _estimate_hif8_kv(info, device_profile):
+@register_op_estimator(torch.ops.tensor_cast.hif8_kv_cache_write.default, None, supports_op_efficiency=True)
+@register_op_estimator(torch.ops.tensor_cast.attention_hif8_kv.default, None, supports_op_efficiency=True)
+@register_op_estimator(
+    torch.ops.tensor_cast.multihead_latent_attention_hif8_kv_with_lse.default, None, supports_op_efficiency=True
+)
+@register_op_estimator(
+    torch.ops.tensor_cast.multihead_latent_attention_hif8_kv.default, None, supports_op_efficiency=True
+)
+def _estimate_hif8_kv(info, device_profile, *, op_efficiency=None):
     # Storage-only quantization must not depend on HIF8 matrix throughput.
     if not math.isfinite(device_profile.compute_efficiency) or device_profile.compute_efficiency <= 0:
         raise ValueError("HIF8 KV simulation requires positive finite compute efficiency")
@@ -3403,7 +3627,7 @@ def _estimate_hif8_kv(info, device_profile):
             peak = rates.get(dtype, 0)
             if count and (not math.isfinite(peak) or peak <= 0):
                 raise ValueError(f"HIF8 KV simulation requires positive {dtype} throughput on {device_profile.name}")
-    result = _estimate_default(info, device_profile)
+    result = _estimate_default(info, device_profile, op_efficiency=op_efficiency)
     result.statistics.update(
         logical_format="hif8",
         storage_dtype="uint8",
@@ -3416,9 +3640,12 @@ def _estimate_hif8_kv(info, device_profile):
     return result
 
 
-@register_op_estimator(torch.ops.tensor_cast.fp8_linear_all_reduce.default, None)
+@register_op_estimator(torch.ops.tensor_cast.fp8_linear_all_reduce.default, None, supports_op_efficiency=True)
 def _estimate_fp8_linear_all_reduce(
-    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile
+    op_invoke_info: OpInvokeInfo,
+    device_profile: DeviceProfile,
+    *,
+    op_efficiency=None,
 ) -> PerformanceModel.Result:
     (
         x,
@@ -3437,29 +3664,30 @@ def _estimate_fp8_linear_all_reduce(
         None,
         op_invoke_info.out,
     )
-    linear_result = _estimate_default(linear_info, device_profile)
-
     comm_info = OpInvokeInfo(
         torch.ops.tensor_cast.all_reduce.default,
         (op_invoke_info.out, rank, rank_group),
         None,
         op_invoke_info.out,
     )
-    comm_result = _estimate_collective_comm(comm_info, device_profile)
-
-    return _combine_linear_all_reduce_results(
-        linear_result,
-        comm_result,
+    return _estimate_fused_linear_all_reduce(
+        linear_info,
+        comm_info,
+        device_profile,
         "max(fp8_linear, all_reduce)",
         "fp8_linear",
         "fp8_linear_time_s",
+        op_efficiency=op_efficiency,
     )
 
 
-@register_op_estimator(torch.ops.tensor_cast.w8a8_mxfp_linear_all_reduce.default, None)
-@register_op_estimator(torch.ops.tensor_cast.w4a4_mxfp_linear_all_reduce.default, None)
+@register_op_estimator(torch.ops.tensor_cast.w8a8_mxfp_linear_all_reduce.default, None, supports_op_efficiency=True)
+@register_op_estimator(torch.ops.tensor_cast.w4a4_mxfp_linear_all_reduce.default, None, supports_op_efficiency=True)
 def _estimate_mx_linear_all_reduce(
-    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile
+    op_invoke_info: OpInvokeInfo,
+    device_profile: DeviceProfile,
+    *,
+    op_efficiency=None,
 ) -> PerformanceModel.Result:
     (
         x,
@@ -3484,22 +3712,20 @@ def _estimate_mx_linear_all_reduce(
         None,
         op_invoke_info.out,
     )
-    linear_result = _estimate_default(linear_info, device_profile)
-
     comm_info = OpInvokeInfo(
         torch.ops.tensor_cast.all_reduce.default,
         (op_invoke_info.out, rank, rank_group),
         None,
         op_invoke_info.out,
     )
-    comm_result = _estimate_collective_comm(comm_info, device_profile)
-
-    return _combine_linear_all_reduce_results(
-        linear_result,
-        comm_result,
+    return _estimate_fused_linear_all_reduce(
+        linear_info,
+        comm_info,
+        device_profile,
         f"max({linear_name}, all_reduce)",
         linear_name,
         f"{linear_name}_time_s",
+        op_efficiency=op_efficiency,
     )
 
 
@@ -3519,6 +3745,8 @@ _INT4_GMM_TARGETS = frozenset(
 def _compute_time_from_properties(
     properties: OpInvokeInfo.PerformanceProperties,
     device_profile: DeviceProfile,
+    *,
+    op_efficiency=None,
 ) -> float:
     """Extract FLOPs from op properties and compute time (no memory).
 
@@ -3526,16 +3754,21 @@ def _compute_time_from_properties(
     the compute component, ignoring memory access time.  Used by the DFC
     estimator to avoid double-counting intermediate activation HBM access.
     """
+    compute_efficiency = (
+        device_profile.compute_efficiency if op_efficiency is None else op_efficiency.compute_efficiency
+    )
     compute_time_s = 0.0
     for dtype, compute_ops in properties.compute_ops.items():
         device_mma_ops = _get_device_ops_for_dtype(device_profile.mma_ops, dtype)
         if compute_ops.mma_ops > 0 and device_mma_ops is not None:
-            device_mma_ops *= device_profile.compute_efficiency
+            device_mma_ops *= compute_efficiency
             compute_time_s += compute_ops.mma_ops / device_mma_ops
         device_gp_ops = _get_device_ops_for_dtype(device_profile.gp_ops, dtype)
         if compute_ops.gp_ops > 0 and device_gp_ops is not None:
-            device_gp_ops *= device_profile.compute_efficiency
+            device_gp_ops *= compute_efficiency
             compute_time_s += compute_ops.gp_ops / device_gp_ops
+    if op_efficiency is not None:
+        op_efficiency.compute_applied |= compute_time_s > 0
     return compute_time_s
 
 
@@ -3566,6 +3799,8 @@ def _estimate_dfc_common(
     gmm2_w_args: tuple,
     rank: int,
     rank_group,
+    *,
+    op_efficiency=None,
 ) -> PerformanceModel.Result:
     """Core DFC estimator: T_dfc = max(T_compute, T_memory) + T_comm.
 
@@ -3605,7 +3840,7 @@ def _estimate_dfc_common(
     gmm1_out = gmm1_swiglu_target(*gmm1_full_args)
     gmm1_info = OpInvokeInfo(gmm1_swiglu_target, gmm1_full_args, None, gmm1_out)
     gmm1_props = gmm1_info.get_perf_properties()
-    gmm1_compute_s = _compute_time_from_properties(gmm1_props, device_profile)
+    gmm1_compute_s = _compute_time_from_properties(gmm1_props, device_profile, op_efficiency=op_efficiency)
 
     # --- GMM2 (down_proj) ---
     gmm2_first_w_list = gmm2_w_args[0]
@@ -3626,7 +3861,7 @@ def _estimate_dfc_common(
     gmm2_out = gmm2_target(*gmm2_full_args)
     gmm2_info = OpInvokeInfo(gmm2_target, gmm2_full_args, None, gmm2_out)
     gmm2_props = gmm2_info.get_perf_properties()
-    gmm2_compute_s = _compute_time_from_properties(gmm2_props, device_profile)
+    gmm2_compute_s = _compute_time_from_properties(gmm2_props, device_profile, op_efficiency=op_efficiency)
 
     total_compute_s = gmm1_compute_s + gmm2_compute_s
 
@@ -3654,8 +3889,11 @@ def _estimate_dfc_common(
         elif isinstance(a, torch.Tensor):
             memory_bytes += bytes_of_tensor(a)
 
-    memory_bandwidth = device_profile.memory_bandwidth_bytes_ps * device_profile.memory_efficiency
+    memory_efficiency = device_profile.memory_efficiency if op_efficiency is None else op_efficiency.memory_efficiency
+    memory_bandwidth = device_profile.memory_bandwidth_bytes_ps * memory_efficiency
     memory_time_s = memory_bytes / memory_bandwidth
+    if op_efficiency is not None:
+        op_efficiency.memory_applied |= memory_time_s > 0
 
     # --- Communication: 2 x all_to_all (dispatch + combine) ---
     # Comm runs on the ROUTED tensor (after init_routing_v2), not pre-routing x.
@@ -3697,10 +3935,13 @@ def _estimate_dfc_common(
                 None,
                 combine_payload,
             )
-            comm_time_s = (
-                _estimate_collective_comm(dispatch_info, device_profile).execution_time_s
-                + _estimate_collective_comm(combine_info, device_profile).execution_time_s
+            dispatch_result = _estimate_collective_comm(
+                dispatch_info, device_profile, communication_context=op_efficiency, fused=True
             )
+            combine_result = _estimate_collective_comm(
+                combine_info, device_profile, communication_context=op_efficiency, fused=True
+            )
+            comm_time_s = dispatch_result.execution_time_s + combine_result.execution_time_s
             comm_mode = "moe_allgather"
         else:
             comm_info = OpInvokeInfo(
@@ -3709,12 +3950,11 @@ def _estimate_dfc_common(
                 None,
                 routed_x,
             )
-            one_a2a_result = _estimate_collective_comm(comm_info, device_profile)
+            one_a2a_result = _estimate_collective_comm(
+                comm_info, device_profile, communication_context=op_efficiency, fused=True
+            )
             comm_time_s = 2 * one_a2a_result.execution_time_s
 
-    # --- Combine: max(compute, memory) + comm ---
-    # Spec formula: T_dfc = max(T_compute, T_memory) + T_comm
-    # No extra static_cost — DFC is a single fused kernel launch.
     roofline_time_s = max(total_compute_s, memory_time_s)
     total_time_s = roofline_time_s + comm_time_s
 
@@ -3732,6 +3972,10 @@ def _estimate_dfc_common(
             "is_compute_bound": total_compute_s > memory_time_s,
         },
     )
+    if op_efficiency is not None and op_efficiency.uses_dynamic_only_override:
+        launch_s = _estimate_static_cost(gmm1_props, device_profile)
+        result.execution_time_s += launch_s
+        result.statistics["static_cost_time_s"] = launch_s
     return result
 
 
@@ -3763,8 +4007,10 @@ def _build_grouped_gmm_args_for_estimator(gmm_target, dummy_x_list: list[torch.T
     return (dummy_x_list, *gmm_w_args)
 
 
-@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine.default, None)
-def _estimate_dfc_bf16(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile) -> PerformanceModel.Result:
+@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine.default, None, supports_op_efficiency=True)
+def _estimate_dfc_bf16(
+    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
+) -> PerformanceModel.Result:
     (x, expert_indices, gmm1_w, gmm1_bias, gmm2_w, gmm2_bias, rank, rank_group) = op_invoke_info.args
     return _estimate_dfc_common(
         op_invoke_info,
@@ -3777,11 +4023,14 @@ def _estimate_dfc_bf16(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfi
         gmm2_w_args=(gmm2_w, gmm2_bias),
         rank=rank,
         rank_group=rank_group,
+        op_efficiency=op_efficiency,
     )
 
 
-@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_quant.default, None)
-def _estimate_dfc_quant(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile) -> PerformanceModel.Result:
+@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_quant.default, None, supports_op_efficiency=True)
+def _estimate_dfc_quant(
+    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
+) -> PerformanceModel.Result:
     (
         x,
         ei,
@@ -3809,11 +4058,14 @@ def _estimate_dfc_quant(op_invoke_info: OpInvokeInfo, device_profile: DeviceProf
         gmm2_w_args=(gmm2_w, gmm2_ws, gmm2_wo, gmm2_bias, gmm2_dt),
         rank=rank,
         rank_group=rg,
+        op_efficiency=op_efficiency,
     )
 
 
-@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_quant_int4.default, None)
-def _estimate_dfc_quant_int4(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile) -> PerformanceModel.Result:
+@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_quant_int4.default, None, supports_op_efficiency=True)
+def _estimate_dfc_quant_int4(
+    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
+) -> PerformanceModel.Result:
     (
         x,
         ei,
@@ -3841,11 +4093,14 @@ def _estimate_dfc_quant_int4(op_invoke_info: OpInvokeInfo, device_profile: Devic
         gmm2_w_args=(gmm2_w, gmm2_ws, gmm2_wo, gmm2_bias, gmm2_dt),
         rank=rank,
         rank_group=rg,
+        op_efficiency=op_efficiency,
     )
 
 
-@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_fp8.default, None)
-def _estimate_dfc_fp8(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile) -> PerformanceModel.Result:
+@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_fp8.default, None, supports_op_efficiency=True)
+def _estimate_dfc_fp8(
+    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
+) -> PerformanceModel.Result:
     (
         x,
         ei,
@@ -3873,11 +4128,14 @@ def _estimate_dfc_fp8(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfil
         gmm2_w_args=(gmm2_w, gmm2_ws, gmm2_xs, gmm2_bias, gmm2_dt),
         rank=rank,
         rank_group=rg,
+        op_efficiency=op_efficiency,
     )
 
 
-@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_mxfp4.default, None)
-def _estimate_dfc_mxfp4(op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile) -> PerformanceModel.Result:
+@register_op_estimator(torch.ops.tensor_cast.dispatch_ffn_combine_mxfp4.default, None, supports_op_efficiency=True)
+def _estimate_dfc_mxfp4(
+    op_invoke_info: OpInvokeInfo, device_profile: DeviceProfile, *, op_efficiency=None
+) -> PerformanceModel.Result:
     (
         x,
         ei,
@@ -3906,6 +4164,7 @@ def _estimate_dfc_mxfp4(op_invoke_info: OpInvokeInfo, device_profile: DeviceProf
         gmm2_w_args=(gmm2_w, gmm2_ws, gmm2_xs, gmm2_bias, gmm2_dt),
         rank=rank,
         rank_group=rg,
+        op_efficiency=op_efficiency,
     )
 
 
@@ -4528,14 +4787,18 @@ def _estimate_qsa_indexer_breakdown(
     seq_lens_values: list[int] | None = None,
     query_lens_values: list[int] | None = None,
     is_decode_values: list[bool] | None = None,
+    k_cache: torch.Tensor | None = None,
 ):
     """Estimate FLOPs and memory bytes for qsa_indexer (Qwen Sparse Attention).
 
     QSA scores each query token against *compressed* micro-blocks of
     ``compress_ratio`` tokens, then reduces scores over the indexer heads
-    (MQA) before a head-shared top-k. The cache stores per-token raw keys
-    (official ``update_indexer`` semantics), so the kernel reads all
-    ``B_n * compress_ratio`` raw key vectors and mean-pools them.
+    (MQA) before a head-shared top-k. Billing assumption: the measured
+    aclnnQuantLightningIndexerV2 kernel consumes a pre-pooled micro-block
+    cache (one D-dim entry per ``compress_ratio`` tokens plus one FP32
+    scale per block for a 1-byte cache) and keeps the head scores on-chip,
+    so the formula bills that read; the simulated graph itself still keeps
+    the per-token cache write (see the qsa_indexer op docstring).
     Variable naming: N = num_indexer_heads, D = indexer_head_dim,
     c = compress_ratio, B_n = visible compressed blocks.
     """
@@ -4546,6 +4809,9 @@ def _estimate_qsa_indexer_breakdown(
     c = compress_ratio
 
     s = idx_q.element_size()
+    s_k = k_cache.element_size() if k_cache is not None else s
+    # One FP32 scale per micro-block when the cache holds 1-byte keys.
+    scale_bytes = 4 if s_k == 1 else 0
 
     Q_b_list = _resolve_attention_lengths(query_lens, query_lens_values, fallback_total=T)
     L_b_list = _resolve_attention_lengths(seq_lens, seq_lens_values, fallback_total=T)
@@ -4559,7 +4825,6 @@ def _estimate_qsa_indexer_breakdown(
     # indexer).
     score_mma = 0
     head_reduce_gp = 0
-    compress_gp = 0
     sum_qb_bn = 0
     bytes_score = bytes_of_tensor(idx_q)
     for Q_b, L_b in zip(Q_b_list, L_b_list):
@@ -4568,13 +4833,12 @@ def _estimate_qsa_indexer_breakdown(
         # Head-mean reduction over N indexer heads, 1 op per score element
         # (same reduce convention as the MiniMax-M3 block reduce).
         head_reduce_gp += Q_b * N * B_n
-        # FP32 mean-pool of c raw key vectors into one block vector.
-        compress_gp += B_n * c * D
         sum_qb_bn += Q_b * B_n
-        # One logical read of the visible raw K per request (kv_heads=1);
-        # B_n micro-blocks of c tokens each.
-        bytes_score += B_n * c * D * s
-        bytes_score += 4 * Q_b * N * B_n
+        # One logical read of the visible pooled K cache per request
+        # (kv_heads=1): B_n block vectors of D elements each, plus one FP32
+        # scale per block for a 1-byte cache (see docstring). Head scores
+        # stay on-chip, so no HBM score round-trip is billed.
+        bytes_score += B_n * (D * s_k + scale_bytes)
 
     # --- GP ---
     # Head-shared top-k over B_n reduced candidates per query.
@@ -4582,10 +4846,12 @@ def _estimate_qsa_indexer_breakdown(
     topk_gp = c_topk * sum_qb_bn
 
     # --- bytes ---
-    bytes_topk = 4 * sum_qb_bn + 4 * T * K
+    # Only the int32 selected indices reach HBM; candidate scores stay
+    # on-chip for the fused top-k.
+    bytes_topk = 4 * T * K
 
     mma_total = score_mma
-    gp_total = head_reduce_gp + compress_gp + topk_gp
+    gp_total = head_reduce_gp + topk_gp
     bytes_total = bytes_score + bytes_topk
 
     return {
@@ -4607,6 +4873,7 @@ def _estimate_qsa_sparse_attention_breakdown(
     seq_lens_values: list[int] | None = None,
     query_lens_values: list[int] | None = None,
     is_decode_values: list[bool] | None = None,
+    kv_quant_dtype: torch.dtype | None = None,
 ):
     """Estimate FLOPs and memory bytes for qsa_sparse_attention.
 
@@ -4623,6 +4890,9 @@ def _estimate_qsa_sparse_attention_breakdown(
     K = topk_blocks
     B_s = compress_ratio
     s = query.element_size()
+    # KV cache storage precision (defaults to the query precision): the kernel
+    # reads K/V at cache precision and dequantizes before the BF16 MMA.
+    s_kv = kv_quant_dtype.itemsize if kv_quant_dtype is not None else s
 
     Q_b_list = _resolve_attention_lengths(query_lens, query_lens_values, fallback_total=T)
     L_b_list = _resolve_attention_lengths(seq_lens, seq_lens_values, fallback_total=T)
@@ -4671,8 +4941,12 @@ def _estimate_qsa_sparse_attention_breakdown(
             # Decode: selected complete-block capacity plus the always-visible
             # frontier tokens.
             effective_attended_pairs = min(K, L_b // B_s if B_s > 0 else 0) * B_s + L_b % B_s
-        kv_read_bytes = 2 * s * effective_attended_pairs * N_kv * D
+        kv_read_bytes = 2 * s_kv * effective_attended_pairs * N_kv * D
         kv_bytes += kv_read_bytes
+        if kv_quant_dtype is not None and s_kv < s:
+            # In-kernel dequant of K and V: one mul + one add per cached
+            # element for every attended pair (2 tensors, N_kv heads).
+            attn_gp += 2 * effective_attended_pairs * N_kv * D
 
     mma_total = attn_mma
     gp_total = attn_gp
@@ -4704,12 +4978,12 @@ def _(
         op_invoke_info.kwargs.get("seq_lens_values"),
         op_invoke_info.kwargs.get("query_lens_values"),
         op_invoke_info.kwargs.get("is_decode_values"),
+        k_cache=op_invoke_info.args[1],
     )
 
-    # Exclude idx_q (args[0]) and idx_k_cache (args[1]): idx_q read and the raw
-    # idx_k_cache reads are counted inside breakdown["bytes_total"] (block
-    # score formula, including the mean-pool compression). The per-token cache
-    # write belongs to the surrounding siso_reshape_and_cache op, not here.
+    # Exclude idx_q (args[0]) and idx_k_cache (args[1]): both reads are
+    # counted inside breakdown["bytes_total"] (pooled block score formula).
+    # The cache write belongs to the surrounding siso_reshape_and_cache op.
     properties = op_invoke_info.get_memory_access_properties(
         exclude_input_ids={0, 1},
         exclude_output_ids={0},
@@ -4749,6 +5023,7 @@ def _(
         op_invoke_info.kwargs.get("seq_lens_values"),
         op_invoke_info.kwargs.get("query_lens_values"),
         op_invoke_info.kwargs.get("is_decode_values"),
+        kv_quant_dtype=op_invoke_info.kwargs.get("kv_quant_dtype"),
     )
 
     properties = op_invoke_info.get_memory_access_properties(

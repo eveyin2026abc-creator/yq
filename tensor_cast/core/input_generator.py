@@ -31,6 +31,8 @@ from typing import Any, Optional
 
 import torch
 
+from ..device import DeviceProfile
+
 from ..layers.attention import AttentionMetadataTensorCast
 from ..layers.deepseek_v41 import DeepseekV41SharedAttentionState, EngramHashState, resolve_csa2_layer_role
 from ..layers.glm5 import (
@@ -45,6 +47,7 @@ from ..model_config import config_has_draft_spec
 from ..performance_model import bytes_of_tensor
 from ..transformers.utils import get_attention_quant_config, logger
 from ..utils import exact_division
+from .cache_layout import MXFP8_KV_PAGE_SIZE, mxfp_cache_shapes, owner_local_page_count
 from .pcp import build_pcp_batch_metadata, project_pcp_prefill_lengths
 from .vision_geometry import VISION_IMAGE_BOUNDARY_TOKEN_COUNT
 
@@ -164,6 +167,11 @@ def _build_spec_decode_metadata(
     )
 
 
+def _mtp_token_count(model_config):
+    mtp = getattr(model_config, "mtp_config", None)
+    return getattr(mtp, "speculative_token_count", mtp.num_mtp_layers) if mtp else 0
+
+
 def generate_inputs(model, requests: list[RequestInfo], block_size: int = 128):
     # TODO merge generate_inputs and generate_inputs_varlen
     # for now, unify the function signatures, Firstly.
@@ -260,7 +268,7 @@ def generate_inputs(model, requests: list[RequestInfo], block_size: int = 128):
         if request.image_batch_size is not None or request.image_height is not None or request.image_width is not None:
             logger.warning("For non-VL models, the parameter input of the image is ignored")
     model_config = model.model_config
-    num_mtp_tokens = model_config.mtp_config.num_mtp_layers if model_config.mtp_config else 0
+    num_mtp_tokens = _mtp_token_count(model_config)
     draft_block = int(model_config.draft_block_size()) if config_has_draft_spec(model_config) else 0
     # SpecDecodeMetadata uses specs+bonus window aligned with existing Sampler.
     # DSpark sample_from_anchor=True semantically proposes B tokens, but verify window
@@ -369,6 +377,7 @@ def generate_inputs(model, requests: list[RequestInfo], block_size: int = 128):
         speculative_tail,
         num_blocks,
     )
+    _set_mxfp_qfa_inputs(model, attn_meta, kv_cache_by_layers)
     compressed_cache_by_source, compressed_scale_cache_by_source, compressed_cache_per_token = (
         _get_deepseek_v41_compressed_cache_info(model, block_size, batch_size, total_kv_tokens)
     )
@@ -432,6 +441,7 @@ def generate_inputs(model, requests: list[RequestInfo], block_size: int = 128):
         "qwen3_5",
         "qwen3_5_moe",
         "qwen3_5_moe_text",
+        "qwen4_exp",
     ):
         cache_position = torch.arange(context_length, context_length + num_tokens, dtype=torch.long, device="cpu")
         cache_position.tensor_cast_query_lens = tuple(query_len for _ in range(batch_size))
@@ -1087,13 +1097,13 @@ def _is_v4_model(model) -> bool:
     return False
 
 
-def _is_mimo_v2_flash_model(model) -> bool:
+def _is_mimo_v2_model(model) -> bool:
     """Return True when the model uses MiMo V2's asymmetric K/V cache rows."""
     for config in (
         getattr(getattr(model, "model_config", None), "hf_config", None),
         getattr(model, "text_config", None),
     ):
-        if config is not None and getattr(config, "model_type", None) == "mimo_v2_flash":
+        if config is not None and getattr(config, "model_type", None) in ("mimo_v2_flash", "mimo_v2"):
             return True
     return False
 
@@ -1379,20 +1389,13 @@ def dcp_sharded_num_blocks(model, num_blocks: int) -> int:
     return max(1, -(-num_blocks // factor))
 
 
-def _resolve_main_kv_cache_dtype(model, layer_idx: int) -> torch.dtype:
-    """Resolve storage dtype for the primary (attention) KV cache.
-
-    Draft attention quantization isolation is handled centrally in
-    ``get_attention_quant_config`` (returns ``None`` for draft layers), so
-    this function does not need to know about draft boundaries.
-    """
-    model_config = model.model_config
+def _resolve_main_kv_cache_format(model, layer_idx: int) -> tuple[torch.dtype, bool]:
+    """Return the primary KV dtype and whether it uses the MXFP layout."""
     if _is_deepseek_v41_config(getattr(model, "text_config", None)):
-        return torch.float8_e4m3fn
-    kvcache_dtype = torch.bfloat16 if _is_v4_model(model) else model_config.dtype
+        return torch.float8_e4m3fn, False
     if (attention_config := get_attention_quant_config(model, layer_idx)) is not None:
-        kvcache_dtype = attention_config.get_quant_dtype()
-    return kvcache_dtype
+        return attention_config.get_quant_dtype(), attention_config.is_mxfp_kv
+    return (torch.bfloat16 if _is_v4_model(model) else model.model_config.dtype), False
 
 
 def _owner_local_page_count(model, num_blocks, block_size, batch_size, total_kv_tokens, lengths=None):
@@ -1402,8 +1405,6 @@ def _owner_local_page_count(model, num_blocks, block_size, batch_size, total_kv_
         if not batch_size or total_kv_tokens is None:
             return max(1, (num_blocks + owners - 1) // owners)
         lengths = [(total_kv_tokens + batch_size - 1) // batch_size] * batch_size
-    from .cache_layout import owner_local_page_count
-
     return owner_local_page_count(lengths, owners, block_size)
 
 
@@ -1583,6 +1584,30 @@ def _shard_kv_heads(total_kv_heads: int, tensor_parallel_size: int) -> int:
     return 1
 
 
+def _set_mxfp_qfa_inputs(model, metadata, caches):
+    page_sizes = {cache.size(1) for cache in caches.values() if getattr(cache, "tensor_cast_mxfp_cache", False)}
+    if not page_sizes:
+        return
+    # Like the standard block table, QFA's per-step device inputs are shape-only.
+    cu_q = torch.empty_like(metadata.query_start_loc, dtype=torch.int32, device="meta")
+    used_kv = torch.empty_like(metadata.seq_lens, dtype=torch.int32, device="meta")
+    causal_mask = (
+        torch.empty((2048, 2048), dtype=torch.int8, device="meta") if max(metadata.query_lens_values) > 1 else None
+    )
+    config = model.model_config
+    q_heads = exact_division(model.text_config.num_attention_heads, config.parallel_config.tensor_parallel_size)
+    profile = DeviceProfile.all_device_profiles.get(config.device_name)
+    core_counts = profile.cube_and_vector_core_counts if profile else DeviceProfile.cube_and_vector_core_counts
+    size = 16 * (1 + sum(core_counts) * used_kv.numel() * q_heads)
+    schedule = used_kv.new_empty((2, ((size + 4095) // 4096) * 4096))
+    metadata.mxfp_qfa_inputs = {}
+    for page_size in sorted(page_sizes):
+        # QFA indexes its physical pages independently of the generic block table.
+        width = (metadata.max_total_seq_len + page_size - 1) // page_size
+        table = torch.empty((used_kv.numel(), width), dtype=torch.int32, device="meta")
+        metadata.mxfp_qfa_inputs[page_size] = (table, cu_q, used_kv, causal_mask, schedule)
+
+
 def _get_kv_cache_info(
     model,
     num_blocks: int,
@@ -1635,7 +1660,7 @@ def _get_kv_cache_info(
         )
 
     for i in range(model.num_hidden_layers):
-        kvcache_dtype = _resolve_main_kv_cache_dtype(model, i)
+        kvcache_dtype, mxfp_kv = _resolve_main_kv_cache_format(model, i)
         is_draft_layer = draft_enabled and i >= num_target_layers
         layer_num_blocks = num_blocks
 
@@ -1795,11 +1820,13 @@ def _get_kv_cache_info(
                     dtype=kvcache_dtype,
                     device="meta",
                 )
-        elif _is_mimo_v2_flash_model(model):
+        elif _is_mimo_v2_model(model):
             pattern = model.text_config.hybrid_layer_pattern
             if not pattern:
                 raise ValueError("MiMo V2 hybrid_layer_pattern must not be empty")
-            is_swa = bool(pattern[i % len(pattern)])
+            # Pro prediction layers have their own SWA cache, independent of the backbone pattern.
+            is_pro_mtp = getattr(model.text_config, "model_type", None) == "mimo_v2" and i >= text_layer_count
+            is_swa = is_pro_mtp or bool(pattern[i % len(pattern)])
             if is_swa:
                 total_kv_heads = int(model.text_config.swa_num_key_value_heads)
                 qk_head_dim = int(model.text_config.swa_head_dim)
@@ -1830,6 +1857,25 @@ def _get_kv_cache_info(
                 int(model.text_config.num_key_value_heads),
                 parallel_config.tensor_parallel_size,
             )
+
+            if mxfp_kv and i not in excluded_layers:
+                packed = kvcache_dtype == torch.int4
+                layer_page_size = block_size if packed else MXFP8_KV_PAGE_SIZE
+                if packed and layer_page_size not in (64, 128, 256, 512, 1024):
+                    raise ValueError("MXFP4 attention block size must be 64, 128, 256, 512 or 1024")
+                shapes = mxfp_cache_shapes(kv_heads, model.head_dim, layer_page_size, packed)
+                row_bytes = sum(math.prod(shape) for shape in shapes) // layer_page_size
+                if request_seq_lens is None:
+                    layer_num_blocks = (num_blocks * block_size + layer_page_size - 1) // layer_page_size
+                else:
+                    layer_num_blocks = owner_local_page_count(
+                        [length + draft_tail_tokens for length in request_seq_lens], 1, layer_page_size
+                    )
+                cache = torch.empty((layer_num_blocks, layer_page_size, row_bytes), dtype=torch.uint8, device="meta")
+                cache.tensor_cast_mxfp_cache = True
+                kv_cache_by_layers[i] = cache
+                kv_cache_per_token += row_bytes
+                continue
 
             kv_cache_by_layers[i] = torch.empty(
                 [
@@ -2336,8 +2382,7 @@ def generate_inputs_varlen(model, requests: list[RequestInfo], block_size):
     requests: List[RequestInfo], each dict represents a request, containing keys: query_len, seq_len, is_decode
     """
     model_config = model.model_config
-    mtp = getattr(model_config, "mtp_config", None)
-    num_mtp_tokens = mtp.num_mtp_layers if mtp else 0
+    num_mtp_tokens = _mtp_token_count(model_config)
     draft_block = int(model_config.draft_block_size()) if config_has_draft_spec(model_config) else 0
     dflash_spec_tokens = max(draft_block - 1, 0)
 
@@ -2600,6 +2645,7 @@ def generate_inputs_varlen(model, requests: list[RequestInfo], block_size):
         speculative_tail,
         num_blocks,
     )
+    _set_mxfp_qfa_inputs(model, attn_meta, kv_cache_by_layers)
     compressed_cache_by_source, compressed_scale_cache_by_source, compressed_cache_per_token = (
         _get_deepseek_v41_compressed_cache_info(model, block_size, batch_size, total_kv_tokens)
     )
@@ -2661,6 +2707,13 @@ def generate_inputs_varlen(model, requests: list[RequestInfo], block_size):
         sampling_meta.selected_token_indices = None
     elif num_mtp_tokens > 0 and all(is_decode_list):
         sampling_meta.selected_token_indices = None
+    elif (
+        num_mtp_tokens == 0
+        and any(is_decode_list)
+        and getattr(getattr(model_config, "mtp_config", None), "num_speculative_tokens", None) is not None
+    ):
+        # An explicit zero-step rollout still samples one target token per request.
+        sampling_meta.selected_token_indices = query_start_loc[1:] - 1
     else:
         selected_token_indices = []
 
@@ -2708,6 +2761,7 @@ def generate_inputs_varlen(model, requests: list[RequestInfo], block_size):
         "qwen3_5",
         "qwen3_5_moe",
         "qwen3_5_moe_text",
+        "qwen4_exp",
     ):
         cache_positions = []
         first_context_length = 0

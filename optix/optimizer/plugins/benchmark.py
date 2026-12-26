@@ -34,18 +34,25 @@ from ...config.config import (
 from ...config.custom_command import AisBenchCommand, VllmBenchmarkCommand
 from ...deploy_env import materialize_command
 from ...io_utils import open_file, walk_files
+from ...logging import SubprocessRole
 from ...optimizer.errors import BenchmarkResultError
 from ...optimizer.interfaces.benchmark import BenchmarkInterface
 from ...optimizer.utils import backup, remove_file
 
 
 def _require_unique_csv(output_path: Path) -> list[str]:
+    """Return the single AISBench performance CSV path or raise BenchmarkResultError.
+
+    Fails fast when zero or multiple ``*/performances/*/*.csv`` files exist so callers
+    never fall through to ambiguous metric lookups.
+    """
     csv_files = glob.glob(f"{output_path}/*/performances/*/*.csv")
     logger.debug("benchmark csv glob output_path={} matches={}", output_path, len(csv_files))
     if len(csv_files) != 1:
         raise BenchmarkResultError(
-            f"The ais bench result for csv files are not unique, result files {csv_files}; "
-            f"output path: {output_path}. please check"
+            f"AISBench performance CSV files are not unique: expected exactly 1, found {len(csv_files)} under "
+            f"'{output_path}/*/performances/*/*.csv'. files={csv_files}. "
+            f"Clean the output directory so each evaluation leaves a single CSV."
         )
     return csv_files
 
@@ -85,13 +92,20 @@ def parse_result(res):
 class AisBench(BenchmarkInterface):
     required_executable = "ais_bench"
 
+    # Matches a literal ``ignore_eos`` assignment (``=`` or ``:`` separator, optionally
+    # quoted keys) with a True/False/None value, word-bounded so ``my_ignore_eos`` and
+    # ``ignore_eos_field`` are excluded.
+    _IGNORE_EOS_ASSIGN_RE = re.compile(
+        r"(?P<prefix>(?<![\w'\"])(?:['\"]ignore_eos['\"]|ignore_eos)(?![\w])\s*[:=]\s*)(?:True|False|None)"
+    )
+
     def __init__(self, *args, config: Optional[AisBenchConfig] = None, **kwargs):
         if config:
             self.config = config
         else:
             settings = get_settings()
             self.config = settings.ais_bench
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, subprocess_role=SubprocessRole.BENCHMARK, **kwargs)
         self.work_path = self.config.work_path
         self.update_command()
         self._load_model_config()
@@ -185,12 +199,7 @@ class AisBench(BenchmarkInterface):
 
     def get_performance_metric(self, metric_name: str, algorithm: str = "average", *, required: bool = True):
         output_path = Path(self.config.output_path)
-        result_files = glob.glob(f"{output_path}/*/performances/*/*.csv")
-        if len(result_files) != 1:
-            logger.error(
-                f"The ais bench result for csv files are not unique, result files {result_files}; "
-                f"output path: {output_path}. please check"
-            )
+        result_files = _require_unique_csv(output_path)
         metric_name = metric_name.lower().strip()
         algorithm = algorithm.strip().lower()
         if algorithm not in self.mindie_benchmark_perf_columns:
@@ -210,7 +219,10 @@ class AisBench(BenchmarkInterface):
                 continue
             return parse_result(_res)
         if required:
-            raise ValueError(f"Not Found value.  metric_name {metric_name}, algorithm: {algorithm}")
+            raise ValueError(
+                f"Metric not found in AISBench CSV. metric_name {metric_name}, algorithm={algorithm!r}, "
+                f"csv_files={result_files}"
+            )
         return None
 
     def get_best_concurrency(self):
@@ -239,7 +251,10 @@ class AisBench(BenchmarkInterface):
         output_path = Path(self.config.output_path)
         performance_index = PerformanceIndex()
         if not output_path.exists():
-            logger.error(f"the output of aisbench is not find: {output_path}")
+            raise BenchmarkResultError(
+                f"AISBench output directory not found: {output_path}. "
+                f"Check that the benchmark ran successfully and wrote results under this path."
+            )
         performance_index.time_to_first_token = self.get_performance_metric(
             self.config.performance_config.time_to_first_token.metric,
             self.config.performance_config.time_to_first_token.algorithm,
@@ -323,6 +338,23 @@ class AisBench(BenchmarkInterface):
                         concurrency = 1000
                     lines[i] = lines[i].replace(_res.group(), f"batch_size = {concurrency},")
 
+        # Force ignore_eos=True: otherwise generation stops at EOS early, making the actual
+        # output length shorter than max_out_len and TPOT/throughput incomparable across candidates
+        text = "".join(lines)
+        text, flipped = self._IGNORE_EOS_ASSIGN_RE.subn(r"\g<prefix>True", text)
+        if flipped == 0:
+            # No assignment yet: insert into every generation_kwargs literal
+            # (dict(...) takes a keyword, a {} literal takes a string key).
+            before = text
+            text = re.sub(r"(generation_kwargs\s*=\s*dict\()", r"\g<1>ignore_eos=True, ", text)
+            text = re.sub(r"(generation_kwargs\s*=\s*\{)", r'\g<1>"ignore_eos": True, ', text)
+            if text == before:
+                raise ValueError(
+                    f"{self.model_config_path}: cannot force ignore_eos=True; "
+                    "no rewritable generation_kwargs literal or ignore_eos assignment found"
+                )
+        lines = text.splitlines(keepends=True)
+
         # Write the modified content back to the file
         with open_file(self.model_config_path, "w", encoding="utf-8") as f:
             f.writelines(lines)
@@ -337,7 +369,7 @@ class VllmBenchMark(BenchmarkInterface):
         else:
             settings = get_settings()
             self.config = settings.vllm_benchmark
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, subprocess_role=SubprocessRole.BENCHMARK, **kwargs)
         self.update_command()
 
     def update_command(self):

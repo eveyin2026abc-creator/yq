@@ -139,6 +139,20 @@ VALIDATOR_UI = {
             "Shared-expert Local TP greater than 1 conflicts with external shared experts",
         ),
     },
+    "redundantExpertsRequireEp": {
+        "fields": ["enable-redundant-experts", "ep-size"],
+        "message": I18nText(
+            "启用冗余专家需要 ep_size > 1",
+            "Redundant experts require ep_size > 1",
+        ),
+    },
+    "externalSharedExpertsRequireEp": {
+        "fields": ["enable-external-shared-experts", "ep-size"],
+        "message": I18nText(
+            "启用外部共享专家需要 ep_size > 1",
+            "External shared experts require ep_size > 1",
+        ),
+    },
     "effectiveLenGe1": {
         "fields": ["query-length", "prefix-cache-hit-rate"],
         "message": I18nText(
@@ -186,6 +200,13 @@ VALIDATOR_UI = {
         "message": I18nText(
             "使用 --speculative-method 时，--num-speculative-tokens 必须 > 0",
             "--num-speculative-tokens must be > 0 when --speculative-method is set",
+        ),
+    },
+    "profilingDatabaseRequired": {
+        "fields": ["performance-model", "profiling-database-path"],
+        "message": I18nText(
+            "使用 performance-model=profiling 时必须提供 --profiling-database-path",
+            "--profiling-database-path is required when using --performance-model profiling",
         ),
     },
 }
@@ -375,6 +396,7 @@ UI: dict[str, UIFieldProps] = {
         group={"zh": "优化", "en": "Optimization"},
         control="multi-select",
     ),
+    "quantize-config": UIFieldProps(hidden=True),
     "quantize-linear-action": UIFieldProps(
         label=I18nText("线性层量化", "Linear-Layer Quantization"),
         tooltip=I18nText(

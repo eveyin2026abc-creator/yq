@@ -108,8 +108,7 @@ IMAGE_CACHE_COLUMNS = [
     # saving column never over-claims a visual-compute reduction.
     "encoder_vision_saved",
 ]
-# Internal phase timing retained for diagnostics and PP>1 fallback paths. PP=1
-# disaggregated Prefill throughput and QPS use request-average TTFT.
+# PP=1 Prefill token throughput uses the full phase duration. PP>1 retains it as a fallback.
 PREFILL_PHASE_MAKESPAN_COLUMN = "prefill_phase_makespan_ms"
 DISAGG_COLUMNS = COMMON_COLUMNS.copy()
 DISAGG_COLUMNS.insert(DISAGG_COLUMNS.index("concurrency"), PREFILL_PHASE_MAKESPAN_COLUMN)
@@ -692,11 +691,11 @@ def check_positive_float(value):
 class BatchRangeAction(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if len(values) not in (1, 2):
-            raise argparse.ArgumentTypeError(f"{option_string} expects [min max] or [max], got {values}")
+            raise argparse.ArgumentError(self, f"expects [min max] or [max], got {values}")
         if len(values) == 2 and values[0] > values[1]:
-            raise argparse.ArgumentTypeError(f"{option_string} min must be <= max, got {values}")
+            raise argparse.ArgumentError(self, f"min must be <= max, got {values}")
         if any(v <= 0 for v in values):
-            raise argparse.ArgumentTypeError(f"{option_string} values must be > 0, got {values}")
+            raise argparse.ArgumentError(self, f"values must be > 0, got {values}")
         setattr(namespace, self.dest, values)
 
 

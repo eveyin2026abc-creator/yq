@@ -20,6 +20,7 @@ Validators check relationships between multiple parameters.
 Return None on success, str (error message) on failure.
 """
 
+import json
 import logging
 import math
 from typing import Any
@@ -98,6 +99,23 @@ def product_eq_num_devices(params: dict[str, Any]) -> str | None:
     return f"tp_size({tp}) × dp_size({dp}) × pp_size({pp}) × pcp_size({pcp}) must equal num_devices({num_devices})"
 
 
+def pp_layer_partitions(params: dict[str, Any]) -> str | None:
+    """Validate the flat text-generation CLI partition; the planner checks the layer sum."""
+    raw = params.get("pp-layer-partitions")
+    if raw is None:
+        return None
+    try:
+        counts = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return f"--pp-layer-partitions must be valid JSON: {exc}"
+    if not isinstance(counts, list) or not counts or any(type(n) is not int or n <= 0 for n in counts):
+        return "--pp-layer-partitions must be a flat JSON list of positive integers, e.g. '[42, 36]'"
+    pp_size = params.get("pp-size") or 1
+    if pp_size <= 1 or len(counts) != pp_size:
+        return "--pp-layer-partitions length must equal --pp-size, which must be greater than 1"
+    return None
+
+
 def moe_product_eq_num_devices(params: dict[str, Any]) -> str | None:
     """MoE parallel groups partition the token domain of each pipeline stage.
 
@@ -135,7 +153,7 @@ def moe_product_eq_num_devices(params: dict[str, Any]) -> str | None:
 
 
 def per_layer_product_eq_num_devices(params: dict[str, Any]) -> str | None:
-    """Per-layer TP×DP==num_devices/PP for o_proj/mlp/lmhead.
+    """Per-layer TP×DP==num_devices/(PP×PCP) for o_proj/mlp/lmhead.
 
     Args:
         params: Dict keyed by kebab-case param names.
@@ -148,9 +166,10 @@ def per_layer_product_eq_num_devices(params: dict[str, Any]) -> str | None:
         return None
 
     pp = params.get("pp-size") or 1
-    if num_devices % pp:
-        return f"num_devices({num_devices}) must be divisible by pp_size({pp})"
-    stage_devices = num_devices // pp
+    pcp = params.get("pcp-size") or 1
+    if num_devices % (pp * pcp):
+        return f"num_devices({num_devices}) must be divisible by pp_size({pp}) × pcp_size({pcp})"
+    domain_devices = num_devices // (pp * pcp)
     groups = [
         ("o-proj-tp-size", "o-proj-dp-size", "o_proj"),
         ("mlp-tp-size", "mlp-dp-size", "mlp"),
@@ -165,13 +184,13 @@ def per_layer_product_eq_num_devices(params: dict[str, Any]) -> str | None:
         if (tp_raw is None or tp_raw == "") and (dp_raw is None or dp_raw == ""):
             continue
 
-        tp = 1 if (tp_raw is None or tp_raw == "") else tp_raw
-        dp = (stage_devices // tp) if (dp_raw is None or dp_raw == "") else dp_raw
+        tp = (params.get("tp-size") or 1) if (tp_raw is None or tp_raw == "") else tp_raw
+        dp = (domain_devices // tp) if (dp_raw is None or dp_raw == "") else dp_raw
 
-        if tp * dp != stage_devices:
+        if tp * dp != domain_devices:
             return (
                 f"{name}: {tp_field}({tp}) × {dp_field}({dp}) must equal "
-                f"num_devices({num_devices}) / pp_size({pp}) = {stage_devices}"
+                f"num_devices({num_devices}) / (pp_size({pp}) × pcp_size({pcp})) = {domain_devices}"
             )
 
     return None
@@ -217,6 +236,51 @@ def shared_expert_mutex(params: dict[str, Any]) -> str | None:
     ):
         return "Shared expert local TP is incompatible with external shared experts"
     return None
+
+
+def _expert_placement_requires_ep(params: dict[str, Any], flag: str, message: str) -> str | None:
+    """Return *message* when boolean *flag* is set without expert parallelism."""
+    if params.get(flag) is True:
+        ep_size = params.get("ep-size")
+        if not ep_size or ep_size <= 1:
+            return message
+    return None
+
+
+def redundant_experts_require_ep(params: dict[str, Any]) -> str | None:
+    """enable_redundant_experts needs EP>1 (redundant experts pad an EP group).
+
+    Kept as its own validator so the Web UI highlights the flag that actually
+    failed: VALIDATOR_UI maps one validator name to its own field list.
+
+    Args:
+        params: Dict keyed by kebab-case param names.
+
+    Returns:
+        None if valid, error message string if invalid.
+    """
+    return _expert_placement_requires_ep(
+        params,
+        "enable-redundant-experts",
+        "enable_redundant_experts requires ep_size > 1 (redundant experts pad an expert-parallel group)",
+    )
+
+
+def external_shared_experts_require_ep(params: dict[str, Any]) -> str | None:
+    """enable_external_shared_experts needs EP>1 (it reserves ranks in the group).
+
+    Args:
+        params: Dict keyed by kebab-case param names.
+
+    Returns:
+        None if valid, error message string if invalid.
+    """
+    return _expert_placement_requires_ep(
+        params,
+        "enable-external-shared-experts",
+        "enable_external_shared_experts requires ep_size > 1 "
+        "(external shared experts reserve ranks inside the EP group)",
+    )
 
 
 def lte_num_devices(params: dict[str, Any], field_name: str) -> str | None:
@@ -522,6 +586,97 @@ def block_sparse_attention_rejects_attention_quantization(params: dict[str, Any]
             "attention-backend=block_sparse_attention does not support attention "
             f"quantization in the first version (got quantize-attention-action={quant}); "
             "set quantize-attention-action to DISABLED"
+        )
+    return None
+
+
+def _transformer_spatial_patch(patch_size) -> tuple:
+    """Return the (height, width) spatial patch size of a diffusers transformer config."""
+    if isinstance(patch_size, (list, tuple)):
+        spatial = [int(value) for value in patch_size[-2:]]
+        if len(spatial) == 1:
+            spatial = spatial * 2
+        return spatial[0], spatial[1]
+    patch = int(patch_size)
+    return patch, patch
+
+
+def _extract_transformer_model_config(model_config: Any) -> dict[str, Any] | None:
+    """Return the diffusers transformer config dict from a loaded model_config.
+
+    Accepts the runtime model_config object (``model_config.transformer_config.model_config``),
+    a plain dict wrapper with a ``transformer_config`` key, or a bare transformer config dict.
+    Returns None when no usable config is available so parse-time/Web UI validation can skip.
+    """
+    if model_config is None:
+        return None
+    if isinstance(model_config, dict):
+        if "transformer_config" in model_config:
+            transformer_config = model_config["transformer_config"]
+            if isinstance(transformer_config, dict):
+                nested = transformer_config.get("model_config", transformer_config)
+                return nested if isinstance(nested, dict) else None
+            nested = getattr(transformer_config, "model_config", None)
+            return nested if isinstance(nested, dict) else None
+        return model_config
+
+    transformer_config = getattr(model_config, "transformer_config", None)
+    if transformer_config is None:
+        return None
+    if isinstance(transformer_config, dict):
+        nested = transformer_config.get("model_config", transformer_config)
+        return nested if isinstance(nested, dict) else None
+    nested = getattr(transformer_config, "model_config", None)
+    return nested if isinstance(nested, dict) else None
+
+
+def validate_min_spatial_size(params: dict[str, Any], provided: set[str] | None = None) -> str | None:
+    """Reject height/width whose latent grid is smaller than one transformer spatial patch.
+
+    A latent grid smaller than one spatial patch yields zero transformer tokens,
+    which used to surface much later as an opaque "reshape tensor of 0 elements"
+    crash inside the model. This validator runs at CLI parse time / per-case in the
+    Web UI when ``model_config`` is supplied in ``params``; when it is absent
+    (plain CLI parse or Web UI case params) the check is skipped without any
+    network access. ``run_inference`` invokes this same validator after loading
+    ``model_config`` so direct Python callers still fail fast with the same message.
+
+    Args:
+        params: Dict keyed by kebab-case param names (``height``, ``width``, optional
+            ``model_config`` holding an already loaded diffusers model config).
+        provided: Unused; accepted for signature compatibility with other validators.
+
+    Returns:
+        None if valid (or when inputs/config are unavailable), error message string if invalid.
+    """
+    model_config = params.get("model_config")
+    transformer_model_config = _extract_transformer_model_config(model_config)
+    if transformer_model_config is None:
+        return None
+
+    height = params.get("height")
+    width = params.get("width")
+    if height is None or width is None:
+        return None
+    try:
+        height = int(height)
+        width = int(width)
+    except (TypeError, ValueError):
+        return None
+
+    from tensor_cast.diffusers.diffusers_utils import model_class_to_vae_stride
+
+    vae_stride = model_class_to_vae_stride(transformer_model_config.get("_class_name"))
+    spatial_stride = vae_stride[1]
+    latent_height = height // spatial_stride
+    latent_width = width // spatial_stride
+    patch_height, patch_width = _transformer_spatial_patch(transformer_model_config.get("patch_size", 1))
+    if latent_height < patch_height or latent_width < patch_width:
+        return (
+            f"height={height} and width={width} produce a {latent_height}x{latent_width} latent grid, "
+            f"which is smaller than the transformer spatial patch {patch_height}x{patch_width}; "
+            f"--height must be >= {patch_height * spatial_stride} and "
+            f"--width must be >= {patch_width * spatial_stride} for this model."
         )
     return None
 
@@ -843,6 +998,111 @@ def dspark_adaptive_verification(params: dict[str, Any], provided: set[str]) -> 
         return "Adaptive verification currently excludes KV offload"
     if not params.get("batch-range") and params.get("max-concurrency") is None:
         return "Adaptive verification requires --batch-range or --max-concurrency"
+    return None
+
+
+def validate_op_efficiency_options(params: dict[str, Any], provided: set[str] | None = None) -> str | None:
+    source, target = params.get("op-efficiency-profile"), params.get("export-op-efficiency")
+    match = params.get("op-efficiency-match", "invocation")
+    if source is None and target is None and match == "invocation":
+        return None
+    from tensor_cast.performance_model.op_efficiency_workbook import validate_workbook_options
+
+    try:
+        validate_workbook_options(source, target, params.get("performance-model") or ["analytic"], match)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    if params.get("target-qps") is not None or params.get("enable-optimize-prefill-decode-ratio"):
+        return "Operator efficiency workbooks require a fixed deployment, without capacity or PD-ratio search."
+    if params.get("disagg") and (params.get("ttft-limit") is None) == (params.get("tpot-limit") is None):
+        return "Operator efficiency workbooks with --disagg require one phase: --ttft-limit or --tpot-limit."
+    if isinstance(params.get("device"), list) and len(params["device"]) != 1:
+        return "Operator efficiency workbooks require a single --device."
+    return None
+
+
+def validate_profiling_database(params: dict[str, Any], provided: set[str] | None = None) -> str | None:
+    """--performance-model profiling requires --profiling-database-path.
+
+    Args:
+        params: Dict keyed by kebab-case param names.
+        provided: Unused; accepted for signature compatibility with other validators.
+
+    Returns:
+        None if valid (or profiling is not selected), error message string if invalid.
+    """
+    performance_models = params.get("performance-model") or []
+    if isinstance(performance_models, str):
+        performance_models = [performance_models]
+    if "profiling" in performance_models and not params.get("profiling-database-path"):
+        return "--profiling-database-path is required when using --performance-model profiling"
+    return None
+
+
+def validate_pp_layer_partitions(params: dict[str, Any], provided: set[str] | None = None) -> str | None:
+    """Validate --pp-layer-partitions against --pp-sizes and the model layer count.
+
+    Structural JSON errors stay in the CLI arg_parse so they keep their usage
+    message; this validator checks the cross-field semantics: --pp-sizes must be
+    provided, the resolved PP sizes must be valid, and every partition must be
+    feasible for the model's num_hidden_layers (via resolve_pp_layer_partitions).
+
+    Args:
+        params: Dict keyed by kebab-case param names.
+        provided: Unused; accepted for signature compatibility with other validators.
+
+    Returns:
+        None if valid (or not enough information to validate), error message string if invalid.
+    """
+    raw_partitions = params.get("pp-layer-partitions")
+    if raw_partitions is None:
+        return None
+    if isinstance(raw_partitions, str):
+        try:
+            parsed = json.loads(raw_partitions)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(parsed, list) or not all(isinstance(p, list) for p in parsed):
+            return None
+        pp_layer_partitions = [list(p) for p in parsed]
+    elif isinstance(raw_partitions, list):
+        pp_layer_partitions = [list(p) for p in raw_partitions]
+    else:
+        return None
+
+    pp_sizes = params.get("pp-sizes")
+    if pp_sizes is None:
+        return "--pp-layer-partitions requires --pp-sizes to be provided"
+
+    from serving_cast.service.utils import resolve_pp_layer_partitions, resolve_pp_sizes
+
+    num_devices = params.get("num-devices")
+    if num_devices is not None:
+        try:
+            resolved_pp_sizes = resolve_pp_sizes(pp_sizes, num_devices)
+        except ValueError as exc:
+            return f"--pp-sizes: {exc}"
+    elif pp_sizes:
+        resolved_pp_sizes = pp_sizes
+    else:
+        # Capacity-planning auto mode derives num_devices (and default PP sizes)
+        # later, so there is no concrete device count to resolve against here.
+        return None
+
+    try:
+        from tensor_cast.transformers.utils import AutoModelConfigLoader
+
+        loaded_config = AutoModelConfigLoader().load_config(params.get("model-id"))
+        text_config = loaded_config.get_text_config() if hasattr(loaded_config, "get_text_config") else loaded_config
+        num_hidden_layers = getattr(text_config, "num_hidden_layers", None)
+    except (OSError, ValueError, AttributeError):
+        num_hidden_layers = None
+    if not isinstance(num_hidden_layers, int):
+        return None
+    try:
+        resolve_pp_layer_partitions(pp_layer_partitions, resolved_pp_sizes, num_hidden_layers)
+    except ValueError as exc:
+        return f"--pp-layer-partitions: {exc}"
     return None
 
 

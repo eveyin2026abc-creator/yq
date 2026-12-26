@@ -37,6 +37,13 @@ class InterconnectTopology:
     latency_s: float
     comm_efficiency: float = 1.0
     type: InterconnectType = InterconnectType.CLOS
+    local_mesh_bandwidth_bytes_ps: float | None = None
+
+    @property
+    def transfer_bandwidth_bytes_ps(self) -> float:
+        if self.local_mesh_bandwidth_bytes_ps is not None:
+            return self.local_mesh_bandwidth_bytes_ps
+        return self.bandwidth_bytes_ps
 
 
 @dataclass
@@ -81,6 +88,15 @@ class StaticCost:
     mma_op_cost_s: float = 0
     gp_op_cost_s: float = 0
     comm_op_cost_s: float = 0
+    # Measured per-collective latency floor (seconds). The analytic collective
+    # model is bandwidth/latency driven and predicts sub-100us cost for small
+    # payloads, but an eager (non-graph) HCCL dispatch on A3 measures ~350us per
+    # all_reduce regardless of payload size. This field raises the modeled cost
+    # of a collective to at least that floor. Keep 0 by default: it is a
+    # calibration knob for profiles whose captures show the eager dispatch cost,
+    # and it must not be enabled for decode/graph-mode calibration where the
+    # same collectives are an order of magnitude cheaper.
+    comm_fixed_latency_s: float = 0
 
 
 def _normalize_perf_ops(perf_ops: Dict[PerfDType, float], perf_name: str) -> Dict[PerfDType, float]:
@@ -129,6 +145,8 @@ class DeviceProfile:
     host_transfer_efficiency: float = 1.0
 
     static_cost: StaticCost = field(default_factory=StaticCost)
+    # CANN QFA's offline default when the device's Cube/Vector counts are unknown.
+    cube_and_vector_core_counts: tuple[int, int] = (36, 72)
 
     # TODO: add cache properties
 
@@ -600,6 +618,8 @@ class A5:
             },
         )
 
+        # Both SERVER_UB grids model mixed routing without a separate local mesh budget.
+        # The POD override below does not apply to these profiles.
         SERVER_UB_128 = CommGrid(
             # 0: 5808, 1: FullMesh mixed with 5808 routing
             grid=torch.arange(128).reshape(16, 8),  # up to 128 devices
@@ -664,7 +684,9 @@ class A5:
                     comm_efficiency=0.85,
                 ),
                 2: InterconnectTopology(
-                    bandwidth_bytes_ps=56 * 15 * 1e9,  # TODO(jgong5): support hybrid 7-port FullMesh and 8-port CLOS
+                    bandwidth_bytes_ps=56 * 15 * 1e9,
+                    # Within the mesh, the other eight links route through the outer tier.
+                    local_mesh_bandwidth_bytes_ps=56 * 7 * 1e9,
                     latency_s=2.3 * 1e-6,  # count in routing with Unions (shorter than 5808)
                     comm_efficiency=0.85,
                     type=InterconnectType.FULL_MESH,
@@ -843,6 +865,7 @@ class A5:
     A950_486T_128G = DeviceProfile(
         name="ATLAS_950_486T_128G",
         vendor="HUAWEI",
+        cube_and_vector_core_counts=(32, 64),
         **Chip.C486T,
         **Mem.M128G_1_6T,
         host_bandwidth_bytes_ps=112 * 1e9,

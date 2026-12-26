@@ -67,6 +67,21 @@ if str(_REPO_ROOT) not in sys.path:
 
 from cli.logo import print_logo
 
+# Repository root is inserted into sys.path above, so the shared module is
+# always imported through its package path. This keeps the entry working with
+# PYTHONSAFEPATH=1 / python -P (and torchrun), where the script directory is
+# not auto-added to sys.path.
+from tools.perf_data_collection.comm_bench.comm_result import (
+    BANDWIDTH_GBPS,
+    DEFAULT_DTYPE,
+    DURATION_US,
+    MESSAGE_BYTES,
+    NUM_DEVICES,
+    RESULT_COLUMNS,
+    build_result_row,
+    compute_bandwidth_gbps,
+)
+
 WARMUP_ITERS = 20
 BENCH_ITERS = 100
 
@@ -171,8 +186,8 @@ _DTYPE_TO_CSV = {
     "torch.int8": "DT_INT8",
 }
 
-# CSV columns per S4.7
-_CSV_COLUMNS = ["message_bytes", "num_devices", "dtype", "topology_tier", "Duration(us)", "bandwidth_gbps"]
+# CSV columns per S4.7 (canonical order lives in comm_result.RESULT_COLUMNS)
+_CSV_COLUMNS = list(RESULT_COLUMNS)
 
 
 # ============================================================================
@@ -389,16 +404,27 @@ def run_benchmark(
         # Non-NPU fallback or NPU event mode (used internally for warmup)
         duration_us = _run_bench_event(run_op, is_npu)
 
-    bandwidth_gbps = message_bytes / (duration_us * 1e-6) / 1e9
+    if duration_us <= 0:
+        # A zero/negative timing used to raise ZeroDivisionError before any CSV
+        # write; writing a 0.0 row instead would flow into alignment validation
+        # and be counted as a measured FAIL. Skip the write with a diagnostic.
+        if rank == group_ranks[0]:
+            print(
+                f"op={op_type}  bytes={message_bytes}  devices={num_devices}"
+                f"  non-positive duration {duration_us:.2f}us, skip writing",
+                file=sys.stderr,
+            )
+        return None
 
-    result = {
-        "message_bytes": message_bytes,
-        "num_devices": num_devices,
-        "dtype": _DTYPE_TO_CSV.get(dtype_str, "DT_BF16"),
-        "topology_tier": topology_tier,
-        "Duration(us)": round(duration_us, 2),
-        "bandwidth_gbps": round(bandwidth_gbps, 2),
-    }
+    bandwidth_gbps = compute_bandwidth_gbps(message_bytes, duration_us)
+
+    result = build_result_row(
+        message_bytes=message_bytes,
+        num_devices=num_devices,
+        dtype=_DTYPE_TO_CSV.get(dtype_str, DEFAULT_DTYPE),
+        topology_tier=topology_tier,
+        duration_us=duration_us,
+    )
 
     if rank == group_ranks[0]:
         print(
@@ -421,15 +447,15 @@ def _apply_dispatch_overhead(row: dict, op_type: str) -> dict:
     are small (1.2-14.6us) and represent fixed dispatch latency that is
     independent of message size.
     """
-    nd = row.get("num_devices", 0)
+    nd = row.get(NUM_DEVICES, 0)
     overhead = _DISPATCH_OVERHEAD.get((op_type, nd), 0.0)
     if overhead <= 0:
         return row
     r = dict(row)
-    r["Duration(us)"] = round(r["Duration(us)"] + overhead, 2)
-    msg_bytes = r["message_bytes"]
-    dur_us = r["Duration(us)"]
-    r["bandwidth_gbps"] = round(msg_bytes / (dur_us * 1e-6) / 1e9, 2) if dur_us > 0 else 0.0
+    r[DURATION_US] = round(r[DURATION_US] + overhead, 2)
+    r[BANDWIDTH_GBPS] = round(
+        compute_bandwidth_gbps(r[MESSAGE_BYTES], r[DURATION_US]), 2
+    )
     return r
 
 
@@ -590,36 +616,31 @@ def _run_bench_profiler_batch(
             if is_npu and no_sync:
                 torch.npu.synchronize()
 
-        _parse = parse_fn or _parse_kernel_comm_duration
-        durations = _parse(prof_dir, op_type)
+        if parse_fn is None or parse_fn is _parse_kernel_comm_duration:
+            # Positional attribution is only trustworthy when every active
+            # iteration produced exactly one usable sample; the strict batch
+            # entry drops the whole session otherwise.
+            durations = _parse_batch_durations(prof_dir, op_type, total_active)
+        else:
+            durations = parse_fn(prof_dir, op_type)
+            if durations and len(durations) != total_active:
+                print(
+                    f"WARNING: Expected {total_active} entries but got {len(durations)} "
+                    f"for {op_type} in {prof_dir}",
+                    file=sys.stderr,
+                )
 
         if not durations:
             print(
                 f"WARNING: No duration entries found for {op_type} in {prof_dir} "
-                f"(parse_fn={_parse.__name__}). Returning empty results.",
+                f"(parse_fn={(parse_fn or _parse_kernel_comm_duration).__name__}). "
+                "Returning empty results.",
                 file=sys.stderr,
             )
             return {}
 
-        expected = total_active
-        if len(durations) < expected:
-            print(
-                f"WARNING: Expected {expected} entries but got {len(durations)} "
-                f"for {op_type} in {prof_dir}",
-                file=sys.stderr,
-            )
-
-        results: Dict[int, float] = {}
-        offset = 0
-        for msg_bytes, _, n_iters in run_ops:
-            chunk = durations[offset:offset + n_iters]
-            offset += n_iters
-            if chunk:
-                results[msg_bytes] = statistics.median(chunk)
-            else:
-                print(f"WARNING: No duration data for {op_type} msg_bytes={msg_bytes}", file=sys.stderr)
-
-        return results
+        results = _split_batch_durations(durations, run_ops, op_type)
+        return results or {}
 
     finally:
         try:
@@ -632,7 +653,9 @@ def _run_bench_profiler_batch(
 # Kernel mode: hcom_* kernel Duration (excluding AivKernel)
 # ============================================================================
 
-def _parse_kernel_comm_duration(prof_dir: str, op_type: str) -> List[float]:
+def _parse_kernel_comm_duration(
+    prof_dir: str, op_type: str, *, strict: bool = False,
+) -> List[float]:
     """Parse kernel_details.csv, extract hcom_* Duration excluding AivKernel.
 
     This measures the same physical quantity as Communication in step_trace:
@@ -641,6 +664,17 @@ def _parse_kernel_comm_duration(prof_dir: str, op_type: str) -> List[float]:
     Deduplication: kernel_details.csv records each HCCL op twice --
     once as hcom_* (Stream ID = NaN) and once as AivKernel (on HCCL stream).
     We filter by: Type starts with 'hcom_' AND Name does NOT contain 'AivKernel'.
+
+    Rows carrying an empty or non-numeric Duration (interrupted export, kernel
+    that never ran) are skipped instead of aborting the whole parse.  When
+    ``strict`` is set, any such row makes the batch unusable and an empty list is
+    returned: silently dropping rows shifts the positional mapping in
+    :func:`_split_batch_durations`, and a leaked warmup row could fill the hole
+    while keeping the total count unchanged.
+
+    Only non-finite values (NaN, Inf) and negative durations count as invalid.
+    A measured ``0.0`` is a legitimate lower bound -- sub-microsecond traffic can
+    be rounded to ``0 us`` by the profiler -- so it is kept in the duration list.
     """
     target_type = _OP_TO_KERNEL_TYPE[op_type]
     durations: List[float] = []
@@ -653,17 +687,110 @@ def _parse_kernel_comm_duration(prof_dir: str, op_type: str) -> List[float]:
         return durations
 
     csv_path = sorted(csv_files)[0]  # rank 0
+    matched = 0
+    invalid = 0
 
     with open(csv_path, newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            row_type = row.get("Type", "")
-            row_name = row.get("Name", "")
+            # A short row yields None for missing columns; `row.get(k) or ""`
+            # keeps that from raising AttributeError on None.startswith().
+            row_type = row.get("Type") or ""
+            row_name = row.get("Name") or ""
             if row_type.startswith(target_type) and "AivKernel" not in row_name:
-                dur = float(row.get("Duration(us)", "0"))
-                if dur > 0:
+                matched += 1
+                try:
+                    dur = float((row.get("Duration(us)") or "").strip())
+                except ValueError:
+                    invalid += 1
+                    continue
+                if math.isfinite(dur) and dur >= 0:
                     durations.append(dur)
+                else:
+                    invalid += 1
 
+    if strict and invalid:
+        print(
+            f"ERROR: {invalid} of {matched} {target_type} kernels have an invalid "
+            f"Duration in {csv_path}; positional attribution is unreliable, "
+            "dropping this batch.",
+            file=sys.stderr,
+        )
+        return []
+
+    return durations
+
+
+def _split_batch_durations(
+    durations: List[float],
+    run_ops: List[Tuple[int, Callable, int]],
+    op_type: str,
+) -> Optional[Dict[int, float]]:
+    """Attach one profiler session's durations to message sizes by position.
+
+    ``kernel_details.csv`` lists hcom_* kernels in launch order and carries no
+    message-size column, so entries are attributed by position: the first
+    ``n_iters`` belong to the first message size, and so on.  If the parsed
+    entry count differs from the number of active iterations, that mapping is
+    unreliable (a kernel may be missing from the export, or an extra kernel may
+    leak in from warmup).  Returning per-size medians anyway would silently
+    report one message size's timing under another, so the whole batch is
+    dropped instead.
+
+    Returns ``None`` when the entry count does not match, otherwise a
+    ``{msg_bytes: median_us}`` mapping.
+    """
+    total_active = sum(n_iters for _, _, n_iters in run_ops)
+    if len(durations) != total_active:
+        print(
+            f"ERROR: Expected {total_active} duration entries but got {len(durations)} "
+            f"for {op_type}; positional attribution is unreliable, dropping this batch.",
+            file=sys.stderr,
+        )
+        return None
+
+    results: Dict[int, float] = {}
+    offset = 0
+    for msg_bytes, _, n_iters in run_ops:
+        chunk = durations[offset:offset + n_iters]
+        offset += n_iters
+        results[msg_bytes] = statistics.median(chunk)
+    return results
+
+
+def _parse_batch_durations(
+    prof_dir: str,
+    op_type: str,
+    total_active: int,
+    parse_fn: Optional[Callable[[str, str], List[float]]] = None,
+) -> Optional[List[float]]:
+    """Parse one batched profiler session and require every active sample.
+
+    ``kernel_details.csv`` exposes no per-step or message-size column for
+    hcom_* rows (Input/Output Shapes, Task/Stream IDs are all ``N/A``), so the
+    samples can only be attributed by position.  To keep that mapping honest the
+    batch is accepted only when the parser saw no invalid Duration row and the
+    number of parsed samples equals the number of active iterations; otherwise
+    a leaked warmup sample could take the place of a dropped active sample
+    without changing the total count.
+
+    Returns ``None`` when the batch must be discarded, otherwise the durations.
+    """
+    if parse_fn is None or parse_fn is _parse_kernel_comm_duration:
+        durations = _parse_kernel_comm_duration(prof_dir, op_type, strict=True)
+    else:
+        durations = parse_fn(prof_dir, op_type)
+
+    if not durations:
+        return None
+    if len(durations) != total_active:
+        print(
+            f"ERROR: Expected {total_active} duration entries but got "
+            f"{len(durations)} for {op_type}; positional attribution is "
+            "unreliable, dropping this batch.",
+            file=sys.stderr,
+        )
+        return None
     return durations
 
 
@@ -1067,15 +1194,19 @@ def main() -> None:
                                       f"(no data in batch result)", file=sys.stderr)
                                 continue
                             duration_us = results[msg_bytes]
-                            bandwidth_gbps = msg_bytes / (duration_us * 1e-6) / 1e9
-                            row = {
-                                "message_bytes": msg_bytes,
-                                "num_devices": nd,
-                                "dtype": _DTYPE_TO_CSV.get(args.dtype, "DT_BF16"),
-                                "topology_tier": tier,
-                                "Duration(us)": round(duration_us, 2),
-                                "bandwidth_gbps": round(bandwidth_gbps, 2),
-                            }
+                            if duration_us <= 0:
+                                print(f"  SKIP op={op_type} bytes={msg_bytes} "
+                                      f"(non-positive duration {duration_us:.2f}us)",
+                                      file=sys.stderr)
+                                continue
+                            bandwidth_gbps = compute_bandwidth_gbps(msg_bytes, duration_us)
+                            row = build_result_row(
+                                message_bytes=msg_bytes,
+                                num_devices=nd,
+                                dtype=_DTYPE_TO_CSV.get(args.dtype, DEFAULT_DTYPE),
+                                topology_tier=tier,
+                                duration_us=duration_us,
+                            )
                             print(
                                 f"  op={op_type}  bytes={msg_bytes}  devices={nd}"
                                 f"  tier={tier}  duration={duration_us:.2f}us"
@@ -1122,22 +1253,26 @@ def main() -> None:
 
                     if durations_across_sessions and is_leader:
                         duration_us = statistics.median(durations_across_sessions)
-                        bandwidth_gbps = msg_bytes / (duration_us * 1e-6) / 1e9
-                        row = {
-                            "message_bytes": msg_bytes,
-                            "num_devices": nd,
-                            "dtype": _DTYPE_TO_CSV.get(args.dtype, "DT_BF16"),
-                            "topology_tier": tier,
-                            "Duration(us)": round(duration_us, 2),
-                            "bandwidth_gbps": round(bandwidth_gbps, 2),
-                        }
-                        print(
-                            f"  duration={duration_us:.2f}us"
-                            f"  bw={bandwidth_gbps:.2f}GB/s"
-                        )
-                        csv_path = _csv_for_op(op_type)
-                        if csv_path:
-                            _append_csv(csv_path, row, op_type=op_type)
+                        if duration_us <= 0:
+                            print(f"  SKIP op={op_type} bytes={msg_bytes} "
+                                  f"(non-positive duration {duration_us:.2f}us)",
+                                  file=sys.stderr)
+                        else:
+                            bandwidth_gbps = compute_bandwidth_gbps(msg_bytes, duration_us)
+                            row = build_result_row(
+                                message_bytes=msg_bytes,
+                                num_devices=nd,
+                                dtype=_DTYPE_TO_CSV.get(args.dtype, DEFAULT_DTYPE),
+                                topology_tier=tier,
+                                duration_us=duration_us,
+                            )
+                            print(
+                                f"  duration={duration_us:.2f}us"
+                                f"  bw={bandwidth_gbps:.2f}GB/s"
+                            )
+                            csv_path = _csv_for_op(op_type)
+                            if csv_path:
+                                _append_csv(csv_path, row, op_type=op_type)
                     elif is_leader:
                         print(f"  FAILED (0 valid sessions)", file=sys.stderr)
 

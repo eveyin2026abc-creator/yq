@@ -70,6 +70,26 @@ python -m cli.inference.text_generate Qwen/Qwen3-32B --num-queries 10 --query-le
 
 For MoE models, you can use `--quantize-non-expert-linear-action` to specify an independent quantization scheme for attention projections, dense MLPs, and shared experts. Routed experts still use `--quantize-linear-action`.
 
+#### Configure per-weight quantization with JSON
+
+Save the Linear weights you want to override in `quant.json`. Use exact weight names ending in `.weight` and uppercase quantization names. Use `FLOAT` to keep a weight at its floating-point precision. Unlisted weights use the CLI defaults. Here is an example for DeepSeek:
+
+```json
+{
+  "layers.10.attn.wq_a.weight": "FP8",
+  "layers.10.ffn.experts.99.w3.weight": "W4A8_DYNAMIC",
+  "layers.30.ffn.experts.99.w2.weight": "FLOAT"
+}
+```
+
+Pass the file path with `--quantize-config`:
+
+```bash
+python -m cli.inference.text_generate deepseek-ai/DeepSeek-V4.1-Flash --device TEST_DEVICE --num-queries 1 --query-length 128 --quantize-linear-action W8A8_DYNAMIC --quantize-config quant.json --compile
+```
+
+You can also pass a full quantization description file containing `model_quant_type`. Text weight names can include `model` or `language_model` prefixes. The description values `W4A4_MXFP4` and `W8A8_MXFP8` map to `W4A4_MXFP` and `W8A8_MXFP`, respectively. Use `--pp-size 1` (the default) with JSON overrides. To apply MTP weights for a model that supports MTP, add `--speculative-method mtp --num-speculative-tokens 1`.
+
 **Output:** A performance summary table. If `--chrome-trace-file` is set, a Chrome trace file is optionally generated.
 
 #### Speculative Decoding (Dflash/DSpark)
@@ -77,6 +97,10 @@ For MoE models, you can use `--quantize-non-expert-linear-action` to specify an 
 TensorCast supports Dflash or DSpark draft speculative decoding simulation through `--speculative-method {dflash,dspark}`, which is mutually exclusive with MTP (`--num-mtp-tokens`). When enabled, each forward pass includes the complete target forward pass and the draft block forward pass. Draft linear layers do not participate in `--quantize-linear-action` quantization.
 
 > Note: For MTP, you are advised to use the unified interface `--speculative-method mtp --num-speculative-tokens N` (semantically equivalent to the original `--num-mtp-tokens`). The legacy entry point `--num-mtp-tokens` cannot be combined with the new entry points `--speculative-method` and `--num-speculative-tokens`. When you select `mtp`, you must also configure `--num-speculative-tokens`. The original `--num-mtp-tokens` is still supported on its own for compatibility and will be gradually deprecated in later versions. The new entry point `--speculative-method` accepts `{mtp,dflash,dspark}`.
+
+**Python `MtpConfig` only:** `num_mtp_layers` counts physical layers. The logical step count N (`num_speculative_tokens`) defaults to that count. A positive N requires at least one layer. Steps cycle through the layers in order. Setting N explicitly to zero returns one target token per request without generating drafts. The CLI option `--num-mtp-tokens 0` still disables MTP.
+
+For positive N, the full verification window covers the last N+1 rows of each decode request. In a decode-only batch, if any request has fewer rows, the entire batch uses ordinary sampling. In a mixed batch, each prefill request contributes its last row and each decode request must have a full window.
 
 **Example (Decode, Dflash):**
 
@@ -310,10 +334,11 @@ usage: text_generate.py [-h]
                         [--quantize-linear-action {DISABLED,W8A16_STATIC,W8A8_STATIC,W4A8_STATIC,W8A16_DYNAMIC,W8A8_DYNAMIC,W4A8_DYNAMIC,FP8,W4A4_MXFP,W4A8_MXFP,W8A8_MXFP,HIF8}]
                         [--quantize-non-expert-linear-action {DISABLED,W8A16_STATIC,W8A8_STATIC,W4A8_STATIC,W8A16_DYNAMIC,W8A8_DYNAMIC,W4A8_DYNAMIC,FP8,W4A4_MXFP,W4A8_MXFP,W8A8_MXFP,HIF8}]
                         [--quantize-lmhead] [--mxfp4-group-size mxfp4_GROUP_SIZE]
-                        [--quantize-attention-action {DISABLED,INT8,FP8,HIF8}] [--graph-log-path GRAPH_LOG_DIR]
+                        [--quantize-config PATH]
+                        [--quantize-attention-action {DISABLED,INT8,FP8,HIF8,MXFP8,MXFP4}] [--graph-log-path GRAPH_LOG_DIR]
                         [--dump-input-shapes] [--dump-op-bound-results] [--chrome-trace-file CHROME_TRACE]
                         [--num-hidden-layers-override NUM_HIDDEN_LAYERS_OVERRIDE]
-                        [--op-efficiency-profile <FILE>] [--export-op-efficiency <FILE>] [--tp-size TP_SIZE]
+                        [--op-efficiency-profile <FILE>] [--export-op-efficiency <FILE>] [--op-efficiency-match {invocation,operator}] [--tp-size TP_SIZE]
                         [--dp-size DP_SIZE] [--ep-size EP_SIZE] [--o-proj-tp-size O_PROJ_TP_SIZE]
                         [--o-proj-dp-size O_PROJ_DP_SIZE] [--mlp-tp-size MLP_TP_SIZE] [--mlp-dp-size MLP_DP_SIZE]
                         [--lmhead-tp-size LMHEAD_TP_SIZE] [--lmhead-dp-size LMHEAD_DP_SIZE]
@@ -363,8 +388,9 @@ The main parameters are as follows:
 | --quantize-linear-action             | Quantization Options | Optional | Specifies the quantization scheme for linear layers.<br>1. Type: Str.<br>2. Reference values: `DISABLED`, `W8A16_STATIC`, `W8A8_STATIC`, `W4A8_STATIC`, `W8A16_DYNAMIC`, `W8A8_DYNAMIC`, `W4A8_DYNAMIC`, `FP8`, `W4A4_MXFP`, `W4A8_MXFP`, `W8A8_MXFP`, `HIF8`.<br>3. Default: `W8A8_DYNAMIC`.<br>4. Both uppercase and lowercase values and underscore or hyphen spellings are accepted, for example `W8A8_DYNAMIC` and `w8a8-dynamic`, or `DISABLED` and `disabled`.|
 | --quantize-non-expert-linear-action  | Quantization Options | Optional | Specifies an independent quantization scheme for non-expert linear layers, such as attention projections, dense MLPs, and shared experts.<br>1. Type: Str.<br>2. Reference values: `DISABLED`, `W8A16_STATIC`, `W8A8_STATIC`, `W4A8_STATIC`, `W8A16_DYNAMIC`, `W8A8_DYNAMIC`, `W4A8_DYNAMIC`, `FP8`, `W4A4_MXFP`, `W4A8_MXFP`, `W8A8_MXFP`, `HIF8`.<br>3. Default: `DISABLED`.<br>4. Both uppercase and lowercase values and underscore or hyphen spellings are accepted, for example `DISABLED` and `disabled`. |
 | --quantize-lmhead                    | Quantization Options | Optional | Enables quantization with the same scheme for the lm head only when `--quantize-linear-action` is not `DISABLED`, and removes the default output head exclusion. It does not affect other model exclusion rules.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
+| --quantize-config | Quantization Options | Optional | Per-operator quantization JSON path overriding CLI defaults. Requires PP=1 and supports MTP for speculative decoding. |
 | --mxfp4-group-size                   | Quantization Options | Optional | Specifies the group size for `mxfp4` quantization.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 32. |
-| --quantize-attention-action          | Quantization Options | Optional | Specifies the quantization scheme for the KV cache.<br>1. Type: Str.<br>2. Reference values: `DISABLED`, `INT8`, `FP8`, `HIF8`.<br>3. Default: `DISABLED`.<br>4. Both uppercase and lowercase values and underscore or hyphen spellings are accepted, for example `DISABLED` and `disabled`, or `INT8` and `int8`.<br>5. MiMo V2 Flash does not support `HIF8` KV cache, and the configuration parser reports an explicit error. This does not restrict its independent Linear HIF8 quantization. |
+| --quantize-attention-action          | Quantization Options | Optional | Specifies the quantization scheme for the KV cache.<br>1. Type: Str.<br>2. Reference values: `DISABLED`, `INT8`, `FP8`, `HIF8`, `MXFP8`, `MXFP4`.<br>3. Default: `DISABLED`.<br>4. Both uppercase and lowercase values and underscore or hyphen spellings are accepted, for example `DISABLED` and `disabled`, or `INT8` and `int8`.<br>5. MiMo V2 Flash does not support `HIF8` KV cache, and the configuration parser reports an explicit error. This does not restrict its independent Linear HIF8 quantization. |
 | --graph-log-path                     | Debugging Options | Optional | Specifies the output **directory** for the compilation graph log. Use it only when debugging the compile path. Each pass writes multiple dump files to this directory.<br>1. Type: Str.<br>2. Value range: directory path.<br>3. Default: `None`. |
 | --dump-input-shapes                  | Debugging Options | Optional | Outputs the input shape information to help troubleshoot the model input configuration.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
 | --dump-op-bound-results              | Debugging Options | Optional | Outputs the operator-level memory, communication, MMA, and GP bound ratios in the result table.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
@@ -372,6 +398,7 @@ The main parameters are as follows:
 | --num-hidden-layers-override         | Debugging Options | Optional | Overrides the number of hidden layers in the model. For debugging only.<br>1. Type: Int.<br>2. Value range: non-negative integer.<br>3. Default: 0. |
 | --op-efficiency-profile              | Debugging Options | Optional | Imports an existing `.xlsx` workbook and recomputes performance using its compute, HBM, and communication efficiency overrides. Uses `analytic` by default when you omit `--performance-model`. No workbook is imported by default. |
 | --export-op-efficiency               | Debugging Options | Optional | Exports the operators, efficiencies, and durations from the current `analytic` run to an `.xlsx` workbook. No workbook is exported by default. |
+| --op-efficiency-match | Debugging Options | Optional | Match imported overrides by call (`invocation`, default) or exact operator name (`operator`). |
 | --tp-size                            | Parallelism Options | Optional | Specifies the tensor parallel size for the entire model.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 1. |
 | --dp-size                            | Parallelism Options | Optional | Specifies the data parallel size for the entire model.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: `None`. |
 | --ep-size                            | Parallelism Options | Optional | Specifies the expert parallel size for experts.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 1. |
@@ -384,13 +411,13 @@ The main parameters are as follows:
 | --moe-tp-size                        | Parallelism Options | Optional | Specifies the TP size for experts, overriding `--tp-size`.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: `None`.<br>4. Note: When the sequence parallel or dispatch_ffn_combine compilation option is enabled, EP parallelism requires this value to be 1 (that is, EP × moe_dp == tp × dp). Otherwise, an error is reported during configuration parsing. |
 | --moe-dp-size                        | Parallelism Options | Optional | Specifies the DP size for experts, overriding `--dp-size`.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 1. |
 | --word-embedding-tp                  | Parallelism Options | Optional | Enables tensor parallelism for word embeddings and specifies the parallel mode.<br>1. Type: Str.<br>2. Reference values: `col`, `row`.<br>3. Default: `None`, which means embedding TP is disabled. |
-| --enable-redundant-experts           | Parallelism Options | Optional | Enables the redundant expert configuration.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`.<br>4. When enabled alone, each device hosts one additional redundant expert.<br>5. When enabled together with `--enable-external-shared-experts`, the allocation logic is the same as for external shared experts. If the routing experts are already evenly distributed across devices and no redundant experts are needed to pad them, each device hosting routing experts hosts one additional redundant expert. |
+| --enable-redundant-experts           | Parallelism Options | Optional | Enables the redundant expert configuration.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`.<br>4. When enabled alone, each device hosts one additional redundant expert.<br>5. When enabled together with `--enable-external-shared-experts`, the allocation logic is the same as for external shared experts. If the routing experts are already evenly distributed across devices and no redundant experts are needed to pad them, each device hosting routing experts hosts one additional redundant expert.<br>6. Requires `--ep-size > 1` (allocation follows EP rank); EP=1 is rejected by argument validation. |
 | --shared-expert-tp-size | Parallelism Options | Optional | DP-axis local TP for shared experts. Default 1 uses global TP for in-device shared experts. Each size above 1 must divide DP and requires global TP, PP, PCP and DCP sizes of 1. |
 | --qkv-iproj-tp-size | Parallelism Options | Optional | DP-axis local TP for KDA Q/K/V and beta projections in Kimi K3.1 and GLM-5.3-Flash. Default 1 keeps the existing TP layout. Each size above 1 must divide DP and requires global TP, PP, PCP and DCP sizes of 1. |
 | --gproj-tp-size | Parallelism Options | Optional | DP-axis local TP for Kimi K3.1 KDA and DSA output gates. Default 1 keeps the existing TP layout. Each size above 1 must divide DP and requires global TP, PP, PCP and DCP sizes of 1. |
 
 Local TP collective shapes assume equal token counts across ranks in each group. Scenarios where some ranks are idle and token counts differ within a group are not currently modeled.
-| --enable-external-shared-experts     | Parallelism Options | Optional | Enables external shared experts.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`.<br>4. When enabled, devices are allocated between external shared experts and routing experts at a ratio of `1:top_k`. Redundant experts are used to pad the routing experts if needed.<br>5. For example, with `world_size=64`, `top_k=8`, and 256 routing experts, 8 devices host the external shared experts and the remaining 56 devices distribute the 256 routing experts: 32 devices host 5 routing experts each, and 24 devices host 4 routing experts and 1 redundant expert each. |
+| --enable-external-shared-experts     | Parallelism Options | Optional | Enables external shared experts.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`.<br>4. When enabled, devices are allocated between external shared experts and routing experts at a ratio of `1:top_k`. Redundant experts are used to pad the routing experts if needed.<br>5. For example, with `world_size=64`, `top_k=8`, and 256 routing experts, 8 devices host the external shared experts and the remaining 56 devices distribute the 256 routing experts: 32 devices host 5 routing experts each, and 24 devices host 4 routing experts and 1 redundant expert each.<br>6. Requires `--ep-size > 1` and a model checkpoint that defines shared experts; otherwise argument validation or model construction rejects the run. |
 | --host-external-shared-experts       | Parallelism Options | Optional | Specifies that the current device hosts the external shared experts.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
 | --vision-tp-size                     | Parallelism Options | Optional | Specifies the tensor parallel size for the vision module.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 1, which means the vision module is not sharded. |
 | --image-batch-size                   | MultiModal Options | Optional | Specifies the batch size for image processing.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: `None`. |
@@ -403,6 +430,8 @@ Local TP collective shapes assume equal token counts across ranks in each group.
 | --analytic-calibration-profile       | Options | Optional | Specifies the SQLite profile used to calibrate the analytic model.<br>1. Type: Str.<br>2. Value range: SQLite file path.<br>3. Default: `None`.<br>4. Calibrates analytic latency without requiring profiling OP mapping. |
 | --analytic-calibration-stack         | Options | Optional | Specifies the actual software stack of a multi-stack analytic profile. A single-stack profile is selected automatically.<br>1. Type: Str.<br>2. Value range: software stack name.<br>3. Default: `None`, selected automatically. |
 | --export-empirical-metrics           | Options | Optional | Exports the M1-M5 metrics JSON for offline M6 calculation.<br>1. Type: Str.<br>2. Value range: JSON file path.<br>3. Default: `None`.<br>4. For development and debugging only. Requires `--performance-model profiling`. |
+
+When a target device profile is specified, initialization fails if the device declared in `op_mapping.yaml` differs from the target. Select a database collected on the target device or use the `analytic` model. If the device declaration is missing or empty, a warning is written to stderr and the database is loaded without device verification. Offline inspection without a target device profile remains supported.
 
 Remove the old flag `--enable-shared-expert-tp` from existing commands. In-device shared experts use global TP by default. A separately configured dense MLP TP size applies only to dense FFNs.
 
@@ -417,16 +446,38 @@ A5's `W4A8_MXFP` uses MXFP4 weights and dynamic MXFP8 E4M3 activations, with one
 
 For VL models, you can set `--image-batch-size`, `--image-height`, and `--image-width` together to describe the number and resolution of the input images. For text-only models, you can omit these parameters.
 
+**Constant folding with `--compile`:** Even with constant inputs, this pass does not replace these runtime communication operations with constants: `all_gather`, `all_reduce`, `all_to_all`, `reduce_scatter`, `pp_sp_all_gather`, `moe_allgather_comm`, `pipeline_send_recv`, and `kv_offload_transfer`. Unused outputs can still be removed. This rule does not guarantee a communication charge in the end-to-end estimate.
+
 Run `python -m cli.inference.text_generate --help` for details.
 
 #### Export and override Roofline operator efficiencies
-Use `--export-op-efficiency baseline.xlsx` to export an `analytic` run. Fill green override cells on representative-layer or outside-layer sheets with Excel numbers in (0%, 100%]. Leave a cell blank to use the default. Save as `tuned.xlsx` and rerun with the same device and simulation options:
+
+**1. Export a baseline**
+
+Run this command from the repository root to create `forward-baseline.xlsx`. Operator efficiency workbooks use the `analytic` performance model, which is the default here.
 
 ```bash
-python -m cli.inference.text_generate MODEL --device DEVICE --prefill --num-queries 8 --query-length 128 --op-efficiency-profile tuned.xlsx --export-op-efficiency tuned-result.xlsx
+python -m cli.inference.text_generate tests/assets/model_config/qwen3_dense_0_6b --device TEST_DEVICE --prefill --num-queries 2 --query-length 16 --export-op-efficiency forward-baseline.xlsx
 ```
 
-Omit the export option for an import-only run. Use distinct paths for input and output. Overrides apply to layers with matching type, operator sequence, shapes and dtypes. Move complete rows, including hidden columns `Q:S` on the outside-layer sheet. Zero-duration rows are omitted, and each layer placeholder points to its first exported operator. General estimation, collectives, and pipeline transfers support overrides.
+**2. Fill in overrides**
+
+Save a copy as `forward-tuned.xlsx`. On a representative layer sheet or the outside-layer sheet (`层外算子`), edit the new compute (`新计算利用率`), HBM (`新 HBM 利用率`), or communication (`新通信利用率`) column. For example, enter `40%` (Excel number `0.4`) in the new HBM column for an operator with a default HBM efficiency. Values must be in `(0%, 100%]`. Blank cells keep their defaults. Include the corresponding static cost in your efficiency overrides. An applied compute or HBM override removes the device operator static cost. Derive communication efficiency from the full profiled communication duration. An applied override removes separately modeled scheduling cost and topology latency. Layer placeholders show where layers occur. Import skips the full operator sheet (`全量算子`), which is for profiling comparison.
+
+- **By call (`invocation`, default)**: Match the workbook's call structure. Keep the model, device, phase, input sizes, and parallel configuration used for export. Move complete rows, including hidden columns `Q:S` on the outside-layer sheet.
+- **By operator name (`operator`)**: Apply the override to every call with the exact operator name. Fill each efficiency once per operator. Repeated entries must agree.
+
+**3. Import, rerun, and inspect the results**
+
+The command below imports by call and saves the recomputed results, including default and override values, to `forward-result.xlsx`. Add `--op-efficiency-match operator` to the same command to match by operator name.
+
+```bash
+python -m cli.inference.text_generate tests/assets/model_config/qwen3_dense_0_6b --device TEST_DEVICE --prefill --num-queries 2 --query-length 16 --op-efficiency-profile forward-tuned.xlsx --export-op-efficiency forward-result.xlsx
+```
+
+You can choose any workbook names. Use separate input and output paths, and omit `--export-op-efficiency` for import only. Check `Operator efficiency overrides` in the terminal, compare `[analytic] Execution time` across the two runs, and compare `Duration(us)` in the workbooks for individual operators.
+
+An optional JSON sidecar uses the workbook's full filename plus `.json`, for example `forward-tuned.xlsx.json`. Use `{"includes_static_cost": true}` (also the default without a sidecar) when calibrated components already include static cost. Use `{"includes_static_cost": false}` when overrides represent dynamic work only. The analytic model then adds device scheduling and network startup. For a calibrated fused linear/all-reduce or dispatch/FFN/combine op, it charges one fused launch and retains startup for each modeled communication phase. Operators without an applicable override retain their default costs. Both `text_generate` and `throughput_optimizer` export a sidecar with the profile's cost basis. Keep it with the workbook when moving or reloading the file.
 
 #### Practice Cases and Result Analysis
 
@@ -668,8 +719,8 @@ The main parameters are as follows:
 | --batch-size              | Options | Required | Specifies the input batch size.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: none. |
 | --seq-len                 | Options | Required | Specifies the text sequence length.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: none. |
 | --chrome-trace-file       | Options | Optional | Specifies the Chrome trace JSON output path for exporting the performance timeline.<br>1. Type: Str.<br>2. Value range: file path.<br>3. Default: `None`. |
-| --height                  | Options | Optional | Specifies the height of the input video or image frames.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 400. |
-| --width                   | Options | Optional | Specifies the width of the input video or image frames.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 832. |
+| --height                  | Options | Optional | Specifies the height of the input video or image frames.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 400.<br>4. It must not be smaller than the pixel size of one model latent patch (16 for Wan2.x); smaller values are rejected with the minimum allowed size. |
+| --width                   | Options | Optional | Specifies the width of the input video or image frames.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 832.<br>4. It must not be smaller than the pixel size of one model latent patch (16 for Wan2.x); smaller values are rejected with the minimum allowed size. |
 | --frame-num               | Options | Optional | Specifies the number of video frames.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 81. |
 | --sample-step             | Options | Optional | Specifies the number of diffusion sampling steps.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 1. |
 | --log-level               | Options | Optional | Specifies the log level.<br>1. Type: Str.<br>2. Reference values: `debug`, `info`, `warning`, `error`, `critical`.<br>3. Default: `error`. |

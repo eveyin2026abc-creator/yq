@@ -70,6 +70,26 @@ python -m cli.inference.text_generate Qwen/Qwen3-32B --num-queries 10 --query-le
 
 MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影、dense MLP 和 shared experts 指定独立量化方式；routing experts 仍使用 `--quantize-linear-action`。
 
+#### 使用 JSON 配置逐权重量化
+
+将要单独配置的线性层权重写入 `quant.json`。键使用以 `.weight` 结尾的完整权重名，值使用大写量化名称。`FLOAT` 表示保留浮点精度，未列出的权重沿用命令行默认配置。以下是 DeepSeek 示例：
+
+```json
+{
+  "layers.10.attn.wq_a.weight": "FP8",
+  "layers.10.ffn.experts.99.w3.weight": "W4A8_DYNAMIC",
+  "layers.30.ffn.experts.99.w2.weight": "FLOAT"
+}
+```
+
+运行时通过 `--quantize-config` 指定文件路径：
+
+```bash
+python -m cli.inference.text_generate deepseek-ai/DeepSeek-V4.1-Flash --device TEST_DEVICE --num-queries 1 --query-length 128 --quantize-linear-action W8A8_DYNAMIC --quantize-config quant.json --compile
+```
+
+已有带 `model_quant_type` 的完整量化描述文件时，可直接传入该文件。文本权重名可以带 `model` 或 `language_model` 前缀。描述文件中的 `W4A4_MXFP4` 和 `W8A8_MXFP8` 分别按 `W4A4_MXFP` 和 `W8A8_MXFP` 处理。使用 JSON 覆盖时，设置 `--pp-size 1`（默认值）。如需应用 MTP 权重，在支持 MTP 的模型上添加 `--speculative-method mtp --num-speculative-tokens 1`。
+
 **输出：** 性能汇总表；若设置了 `--chrome-trace-file`，还可选输出 Chrome trace 文件。
 
 #### 投机解码（DFlash / DSpark）
@@ -77,6 +97,10 @@ MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影�
 TensorCast 支持通过 `--speculative-method {dflash,dspark}` 启用 DFlash 或 DSpark 草稿投机解码仿真，与 MTP（`--num-mtp-tokens`）互斥。启用后每次前向包含 target 完整前向与 draft block 前向；draft 线性层不参与 `--quantize-linear-action` 量化。
 
 > 补充：MTP 建议优先使用统一接口 `--speculative-method mtp --num-speculative-tokens N`（与原有 `--num-mtp-tokens` 语义等价）。旧入口 `--num-mtp-tokens` 与新入口 `--speculative-method` / `--num-speculative-tokens` 不可混用；选用 `mtp` 时必须同时配置 `--num-speculative-tokens`。原有 `--num-mtp-tokens` 目前仍可单独兼容使用，后续版本将逐步弃用。新入口 `--speculative-method` 取值为 `{mtp,dflash,dspark}`。
+
+**仅限 Python 的 `MtpConfig`：** `num_mtp_layers` 指物理层数。逻辑步数 N（`num_speculative_tokens`）默认等于物理层数。N 大于 0 时至少需要一层，步数超过层数时按顺序循环使用。显式设置 N 为 0 时，每个请求只返回一个目标 token，不生成草稿。这不改变 CLI 中 `--num-mtp-tokens 0` 关闭 MTP 的行为。
+
+N 大于 0 时，完整验证窗口为每个 Decode 请求的最后 N+1 行。纯 Decode 批次中任一请求不足 N+1 行时，整批按普通方式采样。混合批次中每个 Prefill 请求取末行，每个 Decode 请求必须有完整窗口。
 
 **示例（Decode、DFlash）：**
 
@@ -306,10 +330,11 @@ usage: text_generate.py [-h]
                         [--quantize-linear-action {DISABLED,W8A16_STATIC,W8A8_STATIC,W4A8_STATIC,W8A16_DYNAMIC,W8A8_DYNAMIC,W4A8_DYNAMIC,FP8,W4A4_MXFP,W4A8_MXFP,W8A8_MXFP,HIF8}]
                         [--quantize-non-expert-linear-action {DISABLED,W8A16_STATIC,W8A8_STATIC,W4A8_STATIC,W8A16_DYNAMIC,W8A8_DYNAMIC,W4A8_DYNAMIC,FP8,W4A4_MXFP,W4A8_MXFP,W8A8_MXFP,HIF8}]
                         [--quantize-lmhead] [--mxfp4-group-size mxfp4_GROUP_SIZE]
-                        [--quantize-attention-action {DISABLED,INT8,FP8,HIF8}] [--graph-log-path GRAPH_LOG_DIR]
+                        [--quantize-config PATH]
+                        [--quantize-attention-action {DISABLED,INT8,FP8,HIF8,MXFP8,MXFP4}] [--graph-log-path GRAPH_LOG_DIR]
                         [--dump-input-shapes] [--dump-op-bound-results] [--chrome-trace-file CHROME_TRACE]
                         [--num-hidden-layers-override NUM_HIDDEN_LAYERS_OVERRIDE]
-                        [--op-efficiency-profile <FILE>] [--export-op-efficiency <FILE>] [--tp-size TP_SIZE]
+                        [--op-efficiency-profile <FILE>] [--export-op-efficiency <FILE>] [--op-efficiency-match {invocation,operator}] [--tp-size TP_SIZE]
                         [--dp-size DP_SIZE] [--ep-size EP_SIZE] [--o-proj-tp-size O_PROJ_TP_SIZE]
                         [--o-proj-dp-size O_PROJ_DP_SIZE] [--mlp-tp-size MLP_TP_SIZE] [--mlp-dp-size MLP_DP_SIZE]
                         [--lmhead-tp-size LMHEAD_TP_SIZE] [--lmhead-dp-size LMHEAD_DP_SIZE]
@@ -357,8 +382,9 @@ Run a simulated LLM inference pass and dump the perf result.
 | --quantize-linear-action | Quantization Options | 可选 | 指定线性层量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`W8A16_STATIC`、`W8A8_STATIC`、`W4A8_STATIC`、`W8A16_DYNAMIC`、`W8A8_DYNAMIC`、`W4A8_DYNAMIC`、`FP8`、`W4A4_MXFP`、`W4A8_MXFP`、`W8A8_MXFP`、`HIF8`。<br>3. 默认值：`W8A8_DYNAMIC`。<br>4. 取值大小写及下划线/连字符写法均可，例如 `W8A8_DYNAMIC` 与 `w8a8-dynamic`、`DISABLED` 与 `disabled`。 |
 | --quantize-non-expert-linear-action | Quantization Options | 可选 | 为 attention 投影、dense MLP、shared experts 等非 expert 线性层指定独立量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`W8A16_STATIC`、`W8A8_STATIC`、`W4A8_STATIC`、`W8A16_DYNAMIC`、`W8A8_DYNAMIC`、`W4A8_DYNAMIC`、`FP8`、`W4A4_MXFP`、`W4A8_MXFP`、`W8A8_MXFP`、`HIF8`。<br>3. 默认值：`DISABLED`。<br>4. 取值大小写及下划线/连字符写法均可，例如 `DISABLED` 与 `disabled`。 |
 | --quantize-lmhead | Quantization Options | 可选 | 仅当 `--quantize-linear-action` 非 `DISABLED` 时，对 lm head 启用相同策略的量化并解除默认输出头排除；不影响其他模型排除规则。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。 |
+| --quantize-config | Quantization Options | 可选 | 逐算子量化 JSON 文件路径，覆盖原有 CLI 默认配置。要求 PP=1，投机解码仅支持 MTP。 |
 | --mxfp4-group-size | Quantization Options | 可选 | 指定 MXFP4 量化的 group size。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`32`。 |
-| --quantize-attention-action | Quantization Options | 可选 | 指定 KV cache 量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`INT8`、`FP8`、`HIF8`。<br>3. 默认值：`DISABLED`。<br>4. 取值大小写及下划线/连字符写法均可，例如 `DISABLED` 与 `disabled`、`INT8` 与 `int8`。<br>5. MiMo V2 Flash 不支持 `HIF8` KV Cache，配置解析阶段会明确报错；不限制其独立的 Linear HIF8 量化。 |
+| --quantize-attention-action | Quantization Options | 可选 | 指定 KV cache 量化方式。<br>1. 类型：Str。<br>2. 参考值：`DISABLED`、`INT8`、`FP8`、`HIF8`、`MXFP8`、`MXFP4`。<br>3. 默认值：`DISABLED`。<br>4. 取值大小写及下划线/连字符写法均可，例如 `DISABLED` 与 `disabled`、`INT8` 与 `int8`。<br>5. MiMo V2 Flash 不支持 `HIF8` KV Cache，配置解析阶段会明确报错；不限制其独立的 Linear HIF8 量化。 |
 | --graph-log-path | Debugging Options | 可选 | 指定编译图日志输出**目录**，仅在 compile 路径调试时使用。各 pass 会在该目录下写出多个 dump 文件。<br>1. 类型：Str。<br>2. 取值范围：目录路径。<br>3. 默认值：`None`。 |
 | --dump-input-shapes | Debugging Options | 可选 | 输出输入 shape 信息，便于排查模型输入配置。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。 |
 | --dump-op-bound-results | Debugging Options | 可选 | 在结果表中输出算子级 memory、communication、MMA、GP bound 比例。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。 |
@@ -366,6 +392,7 @@ Run a simulated LLM inference pass and dump the perf result.
 | --num-hidden-layers-override | Debugging Options | 可选 | 覆盖模型 hidden layers 数量，仅用于调试。<br>1. 类型：Int。<br>2. 取值范围：非负整数。<br>3. 默认值：`0`。 |
 | --op-efficiency-profile | Debugging Options | 可选 | 导入已有的 `.xlsx` 工作簿，应用其中的计算、HBM 和通信利用率覆盖值后重算。默认不导入。适用于 `analytic`，省略 `--performance-model` 时默认使用 `analytic`。 |
 | --export-op-efficiency | Debugging Options | 可选 | 将本次 `analytic` 仿真涉及的算子、利用率和耗时导出为 `.xlsx`。默认不导出。 |
+| --op-efficiency-match | Debugging Options | 可选 | 导入匹配方式。`invocation`（默认）按调用匹配，`operator` 按完整算子名匹配。 |
 | --tp-size | Parallelism Options | 可选 | 指定全模型 tensor parallel 并行规模。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`1`。 |
 | --dp-size | Parallelism Options | 可选 | 指定全模型 data parallel 并行规模。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`None`。 |
 | --ep-size | Parallelism Options | 可选 | 指定 experts 的 expert parallel 并行规模。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`1`。 |
@@ -378,13 +405,13 @@ Run a simulated LLM inference pass and dump the perf result.
 | --moe-tp-size | Parallelism Options | 可选 | 指定 experts 的 TP 并行规模，可覆盖 `--tp-size`。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`None`。<br>4. 注意：启用 sequence parallel 或 dispatch_ffn_combine 编译选项时，EP 并行要求该值为 `1`（即 EP × moe_dp == tp × dp），否则配置解析阶段报错。 |
 | --moe-dp-size | Parallelism Options | 可选 | 指定 experts 的 DP 并行规模，可覆盖 `--dp-size`。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`1`。 |
 | --word-embedding-tp | Parallelism Options | 可选 | 启用 word embedding 张量并行并指定并行模式。<br>1. 类型：Str。<br>2. 参考值：`col`、`row`。<br>3. 默认值：`None`，表示不启用 embedding TP。 |
-| --enable-redundant-experts | Parallelism Options | 可选 | 启用冗余 expert 配置。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。<br>4. 单独启用时，每张设备会额外托管 1 个 redundant expert。<br>5. 与 --enable-external-shared-experts 同时启用时，分配逻辑与外置 shared experts 相同；若 routing experts 已在各设备间均匀分布、无需 redundant experts 填充，则每个托管 routing experts 的设备会额外托管 1 个 redundant expert。 |
+| --enable-redundant-experts | Parallelism Options | 可选 | 启用冗余 expert 配置。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。<br>4. 单独启用时，每张设备会额外托管 1 个 redundant expert。<br>5. 与 --enable-external-shared-experts 同时启用时，分配逻辑与外置 shared experts 相同；若 routing experts 已在各设备间均匀分布、无需 redundant experts 填充，则每个托管 routing experts 的设备会额外托管 1 个 redundant expert。<br>6. 依赖 `--ep-size > 1`（按 EP rank 分配），EP=1 时会被参数校验拒绝。 |
 | --shared-expert-tp-size | Parallelism Options | 可选 | 沿 DP 轴切分共享专家。默认 1 时，设备内共享专家使用全局 TP。 并行度大于 1 时须整除 DP，且要求全局 TP、PP、PCP和 DCP 均为 1。 |
 | --qkv-iproj-tp-size | Parallelism Options | 可选 | 沿 DP 轴切分 Kimi K3.1 和 GLM-5.3-Flash 的 KDA Q/K/V 与 beta 投影。默认 1 沿用原 TP 布局。 并行度大于 1 时须整除 DP，且要求全局 TP、PP、PCP和 DCP 均为 1。 |
 | --gproj-tp-size | Parallelism Options | 可选 | 沿 DP 轴切分 Kimi K3.1 的 KDA 和 DSA 输出门投影。默认 1 沿用原 TP 布局。 并行度大于 1 时须整除 DP，且要求全局 TP、PP、PCP和 DCP 均为 1。 |
 
 Local TP collective 的形状按组内 rank 具有相同 token 数建模。当前不覆盖同一组内部分 rank 空闲、各 rank token 数不一致的场景。
-| --enable-external-shared-experts | Parallelism Options | 可选 | 启用外置 shared experts。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。<br>4. 启用后，设备按 `1:top_k` 的比例分配给 external shared experts 与 routing experts；如有需要，会使用 redundant experts 对 routing experts 进行填充。<br>5. 例如 `world_size=64`、`top_k=8`、routing experts 数量为 256 时，8 个设备托管 external shared experts，其余 56 个设备分布 256 个 routing experts：32 个设备各托管 5 个 routing experts，24 个设备各托管 4 个 routing experts 和 1 个 redundant expert。 |
+| --enable-external-shared-experts | Parallelism Options | 可选 | 启用外置 shared experts。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。<br>4. 启用后，设备按 `1:top_k` 的比例分配给 external shared experts 与 routing experts；如有需要，会使用 redundant experts 对 routing experts 进行填充。<br>5. 例如 `world_size=64`、`top_k=8`、routing experts 数量为 256 时，8 个设备托管 external shared experts，其余 56 个设备分布 256 个 routing experts：32 个设备各托管 5 个 routing experts，24 个设备各托管 4 个 routing experts 和 1 个 redundant expert。<br>6. 依赖 `--ep-size > 1`，且模型需定义 shared experts；否则会被参数校验或模型构建拒绝。 |
 | --host-external-shared-experts | Parallelism Options | 可选 | 指定当前设备承载外置 shared experts。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。 |
 | --vision-tp-size | Parallelism Options | 可选 | 指定 vision 模块的 tensor parallel 并行规模。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`1`，表示 vision 模块不切分。 |
 | --image-batch-size | MultiModal Options | 可选 | 指定图像处理 batch size。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`None`。 |
@@ -408,18 +435,42 @@ FP8、MXFP4 和 MXFP8 线性层量化按 `DeviceProfile.mma_ops` 中的计算能
 
 A5 的 `W4A8_MXFP` 使用 MXFP4 权重、动态 MXFP8 E4M3 激活，两侧每 32 个元素使用一个 E8M0 scale。Linear 与专家分组矩阵乘按实际载荷和 scale 计访存，矩阵计算采用 FP8 MMA 峰值。该解析近似假设片上权重转换与计算重叠，未独立标定转换耗时。
 
+指定目标设备画像时，如果 `op_mapping.yaml` 声明的设备与目标设备不匹配，初始化会报错。请选择在目标设备上采集的数据库，或改用 `analytic` 模型。如果设备声明缺失或为空，程序会向标准错误输出告警并继续加载数据库，跳过设备身份校验。不传入目标设备画像时，仍可离线检查数据库。
+
 对于 VL 模型，可同时设置 `--image-batch-size`、`--image-height` 和 `--image-width` 来描述输入图像数量与分辨率；纯文本模型可省略这些参数。
+
+**`--compile` 的常量折叠：** 即使输入为常量，常量折叠也不会把以下运行时通信替换为常量：`all_gather`、`all_reduce`、`all_to_all`、`reduce_scatter`、`pp_sp_all_gather`、`moe_allgather_comm`、`pipeline_send_recv` 和 `kv_offload_transfer`。未使用的输出仍可能被移除；该规则不保证端到端计费。
 
 运行 `python -m cli.inference.text_generate --help` 查看详情。
 
 #### 导出和覆盖 Roofline 算子利用率
-使用 `--export-op-efficiency baseline.xlsx` 导出一次 `analytic` 运行。编辑代表层或层外算子页的绿色新值，填写大于 0% 且不超过 100% 的 Excel 数字，留空沿用默认值。另存为 `tuned.xlsx`，使用相同设备和仿真参数执行：
+
+**1. 导出基线**
+
+在仓库根目录运行以下命令，生成 `forward-baseline.xlsx`。算子利用率工作簿使用 `analytic` 性能模型，此处沿用默认值。
 
 ```bash
-python -m cli.inference.text_generate MODEL --device DEVICE --prefill --num-queries 8 --query-length 128 --op-efficiency-profile tuned.xlsx --export-op-efficiency tuned-result.xlsx
+python -m cli.inference.text_generate tests/assets/model_config/qwen3_dense_0_6b --device TEST_DEVICE --prefill --num-queries 2 --query-length 16 --export-op-efficiency forward-baseline.xlsx
 ```
 
-省略输出参数可只导入重算。输入和输出须为不同文件。覆盖应用于同类型、同算子序列及 shape/dtype 的各层。可移动整行，层外页须包含隐藏列 `Q:S`。零耗时算子不展示，层占位指向首个已导出的算子。首版支持通用估算、集合通信和流水传输。
+**2. 回填新值**
+
+将基线另存为 `forward-tuned.xlsx`。在代表层页或“层外算子”页选择算子，只编辑“新计算利用率”“新 HBM 利用率”或“新通信利用率”列。例如，在有默认 HBM 利用率的算子行填写 `40%`（Excel 数值 `0.4`）。可填范围为 `(0%, 100%]`，留空沿用默认值。回填的利用率应计入对应的静态开销。计算或 HBM 覆盖生效时，Roofline 省去设备算子静态开销；通信利用率使用 profiling 的完整通信耗时反推，覆盖生效时省去通信静态开销和拓扑时延，避免重复计入。“层外算子”页的层占位用于定位，“全量算子”页用于 profiling 对账，导入会跳过。
+
+- **按调用（`invocation`，默认）**：按工作簿中的调用结构匹配。沿用导出时的模型、设备、阶段、输入规模和并行配置。移动算子时须整行移动，保留“层外算子”页的隐藏列 `Q:S`。
+- **按算子名（`operator`）**：同一完整算子名的所有调用共用覆盖值。每个算子的同一利用率填一处即可，重复填写时须一致。
+
+**3. 导入重算并查看结果**
+
+以下命令按调用导入，保留默认值和本次覆盖值，并把重算结果写入 `forward-result.xlsx`。按算子名导入时，在同一命令上加 `--op-efficiency-match operator`。
+
+```bash
+python -m cli.inference.text_generate tests/assets/model_config/qwen3_dense_0_6b --device TEST_DEVICE --prefill --num-queries 2 --query-length 16 --op-efficiency-profile forward-tuned.xlsx --export-op-efficiency forward-result.xlsx
+```
+
+文件名可自定义，输入和输出路径须不同。去掉 `--export-op-efficiency` 即只导入重算。从终端的 `Operator efficiency overrides` 查看生效情况，比较重算前后的 `[analytic] Execution time`，并对照两份工作簿中的 `Duration(us)` 查看算子耗时变化。
+
+可在工作簿旁放置同名 JSON，文件名为工作簿完整文件名加 `.json`，例如 `forward-tuned.xlsx.json`。覆盖值已包含静态成本时使用 `{"includes_static_cost": true}`，无 JSON 文件时也采用此口径。若覆盖值只包含动态耗时，则使用 `{"includes_static_cost": false}`，由解析模型补计设备调度和网络启动开销。对已校准的融合 Linear/AllReduce 或 Dispatch/FFN/Combine 算子，只计一次融合算子启动，并保留各通信阶段的网络启动开销。未命中适用覆盖值的算子仍按默认口径计费。`text_generate` 和 `throughput_optimizer` 导出时均会写出记录成本口径的 JSON；移动或重新导入工作簿时请保留该文件。
 
 #### 实践案例与结果分析
 
@@ -661,8 +712,8 @@ Run a simulated diffusion transformer forward and dump perf stats.
 | --batch-size | options | 必选 | 指定输入 batch 大小。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：无。 |
 | --seq-len | options | 必选 | 指定文本序列长度。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：无。 |
 | --chrome-trace-file | options | 可选 | 指定 Chrome trace JSON 输出路径，用于导出性能时间线。<br>1. 类型：Str。<br>2. 取值范围：文件路径。<br>3. 默认值：`None`。 |
-| --height | options | 可选 | 指定输入视频或图像帧高度。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`400`。 |
-| --width | options | 可选 | 指定输入视频或图像帧宽度。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`832`。 |
+| --height | options | 可选 | 指定输入视频或图像帧高度。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`400`。<br>4. 不能小于模型 latent patch 对应的像素尺寸（Wan2.x 为 16），过小会被拒绝并提示最小值。 |
+| --width | options | 可选 | 指定输入视频或图像帧宽度。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`832`。<br>4. 不能小于模型 latent patch 对应的像素尺寸（Wan2.x 为 16），过小会被拒绝并提示最小值。 |
 | --frame-num | options | 可选 | 指定视频帧数。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`81`。 |
 | --sample-step | options | 可选 | 指定 diffusion 采样步数。<br>1. 类型：Int。<br>2. 取值范围：正整数。<br>3. 默认值：`1`。 |
 | --log-level | options | 可选 | 指定日志级别。<br>1. 类型：Str。<br>2. 参考值：`debug`、`info`、`warning`、`error`、`critical`。<br>3. 默认值：`error`。 |

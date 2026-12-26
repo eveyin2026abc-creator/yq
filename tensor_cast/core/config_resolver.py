@@ -182,6 +182,7 @@ class ConfigResolver:
             dtype=_resolve_model_dtype(self.hf_config),
             attention_cls=AttentionTensorCast,
             quant_linear_cls=TensorCastQuantLinear,
+            device_name=user_input.device if user_input is not None else None,
         )
         self.model_config.hf_config = self.hf_config
         self.model_config.trust_remote_code = not auto_loader.is_transformers_natively_supported
@@ -213,6 +214,8 @@ class ConfigResolver:
             enable_dsa_cp=self.user_input.enable_sequence_parallel and self._has_dsa_structure(),
         )
         model_type = str(getattr(self.hf_config, "model_type", ""))
+        if model_type == "mimo_v2":
+            self.hf_config.validate_pro(self.user_input)
         if model_type == "mimo_v2_flash" and self.user_input.quantize_attention_action == QuantizeAttentionAction.HIF8:
             raise ValueError("HIF8 KV is not supported for MiMo V2 Flash")
         if self.user_input.quantize_attention_action == QuantizeAttentionAction.HIF8 and model_type in {
@@ -357,6 +360,7 @@ class ConfigResolver:
         user = self.user_input
         if (
             self.hf_config.model_type != "deepseek_v4"
+            or user.quantization_overrides
             or "profiling" not in user.performance_model
             or not user.profiling_database
             or self.model_config.dtype != torch.bfloat16
@@ -621,6 +625,8 @@ class ConfigResolver:
         """Validate MoE token-domain constraints.
 
         Raises:
+            ValueError: If enable_redundant_experts or
+                enable_external_shared_experts is True but EP size <= 1.
             ValueError: If EP > 1 and EP * MOE-DP != TP * DP * PCP while sequence
                 parallel or dispatch_ffn_combine is enabled (EP token-domain
                 conservation, issue #456; moe_tp > 1 with EP stays legal on
@@ -634,6 +640,25 @@ class ConfigResolver:
         parallel = self.model_config.parallel_config
 
         expert_parallel_size = parallel.expert_parallel_size
+
+        # Redundant / external shared experts are allocated by EP rank
+        # (transformations.shard_model_by_ep), so an EP=1 deployment has no
+        # layout for them. Reject with an actionable message instead of the
+        # bare AssertionError the sharding layer used to raise.
+        if getattr(moe_config, "enable_redundant_experts", False) is True and expert_parallel_size <= 1:
+            raise ValueError(
+                "When enable_redundant_experts=True, expert_parallel_size must be "
+                "greater than 1. Either set enable_redundant_experts=False or "
+                "set expert_parallel_size > 1."
+            )
+
+        if getattr(moe_config, "enable_external_shared_experts", False) is True and expert_parallel_size <= 1:
+            raise ValueError(
+                "When enable_external_shared_experts=True, expert_parallel_size must be "
+                "greater than 1. Either set enable_external_shared_experts=False or "
+                "set expert_parallel_size > 1."
+            )
+
         # EP token-domain conservation (issue #456): with expert parallelism
         # enabled, the EP group must span the whole attention token world
         # (vLLM derives EP = TP x DP, i.e. moe_tp == 1), otherwise the MoE

@@ -30,7 +30,7 @@ from tensor_cast.core.input_generator import (
     _resolve_draft_kv_cache_num_blocks,
     _resolve_dspark_kv_cache_num_blocks,
     _resolve_indexer_cache_dtype,
-    _resolve_main_kv_cache_dtype,
+    _resolve_main_kv_cache_format,
     _resolve_sparse_attention_indexer_cache_width,
     _resolve_sparse_attention_kv_cache_width,
     _resolve_v4_kv_cache_size,
@@ -196,6 +196,63 @@ def test_selected_token_indices_for_lmhead(qwen3_32b_lmhead_attention_transforme
     with Runtime(perf_model, machine_config), torch.no_grad():
         outputs = model.forward(**inputs)
     assert outputs.shape == output_shape
+
+
+@pytest.mark.parametrize("generate", [generate_inputs, generate_inputs_varlen])
+@pytest.mark.parametrize("steps", [0, 1, 4])
+def test_mtp_explicit_verification_window(generate, steps):
+    model = _fake_mtp_input_model()
+    model.model_config.mtp_config.num_speculative_tokens = steps
+    inputs = generate(model, [RequestInfo(5, 16, is_decode=True)], block_size=128)
+    spec = inputs["sampling_metadata"].spec_decode_metadata
+    if steps == 0:
+        assert spec is None
+        if generate is generate_inputs:
+            assert inputs["sampling_metadata"].selected_token_indices is None
+    else:
+        assert spec.num_speculative_tokens == steps
+        assert spec.logits_indices.tolist() == list(range(4 - steps, 5))
+
+
+def test_varlen_zero_step_mtp_samples_once_per_request():
+    model = _fake_mtp_input_model()
+    model.model_config.mtp_config.num_speculative_tokens = 0
+    requests = [RequestInfo(5, 16, is_decode=True), RequestInfo(3, 12, is_decode=True)]
+    metadata = generate_inputs_varlen(model, requests, block_size=128)["sampling_metadata"]
+    logits = torch.empty(1, 8, 8, device="meta")
+    assert Sampler()(logits, metadata).shape == (2, 1)
+
+
+def test_zero_step_mtp_preserves_prefill_selection():
+    model = _fake_mtp_input_model()
+    model.model_config.mtp_config.num_speculative_tokens = 0
+    requests = [RequestInfo(3, 3, is_decode=False), RequestInfo(5, 5, is_decode=False)]
+    metadata = generate_inputs_varlen(model, requests, block_size=128)["sampling_metadata"]
+    assert metadata.spec_decode_metadata is None
+    assert metadata.selected_token_indices.numel() == 2
+
+
+@pytest.mark.parametrize("mtp", [None, SimpleNamespace(num_mtp_layers=0), MtpConfig(0)])
+def test_varlen_ordinary_decode_keeps_all_rows(mtp):
+    model = _fake_mtp_input_model()
+    model.model_config.mtp_config = mtp
+    requests = [RequestInfo(3, 3, is_decode=False), RequestInfo(5, 16, is_decode=True)]
+    metadata = generate_inputs_varlen(model, requests, block_size=128)["sampling_metadata"]
+    assert metadata.spec_decode_metadata is None
+    assert metadata.selected_token_indices.numel() == 6
+
+
+def test_mtp_explicit_mixed_window_requires_all_decode_rows():
+    model = _fake_mtp_input_model()
+    model.model_config.mtp_config.num_speculative_tokens = 4
+    requests = [RequestInfo(3, 3, is_decode=False), RequestInfo(5, 16, is_decode=True)]
+    inputs = generate_inputs_varlen(model, requests, block_size=128)
+    spec = inputs["sampling_metadata"].spec_decode_metadata
+    assert spec.verification_lens == (1, 5)
+    assert spec.logits_indices.tolist() == [2, 3, 4, 5, 6, 7]
+    requests[1] = RequestInfo(3, 16, is_decode=True)
+    with pytest.raises(ValueError, match="full verification window"):
+        generate_inputs_varlen(model, requests, block_size=128)
 
 
 def test_generate_inputs_mtp_decode_does_not_select_all_packed_rows_for_target_lm_head():
@@ -937,34 +994,26 @@ class TestDeepseekV4KvCacheHelpers:
         assert _is_v4_model(model) is expected
 
     @patch("tensor_cast.core.input_generator.get_attention_quant_config")
-    def test_resolve_main_kv_cache_dtype_v4_uses_attention_quant(self, mock_get_attn_quant):
+    def test_resolve_main_kv_cache_format_uses_attention_quant(self, mock_get_attn_quant):
         model = MagicMock()
         model.model_config.dtype = torch.bfloat16
-        model.model_config.hf_config = MagicMock(model_type="deepseek_v4")
         model.text_config = None
 
-        for quant_dtype in (torch.float8_e4m3fn, torch.int8):
-            mock_get_attn_quant.return_value = MagicMock(get_quant_dtype=lambda dtype=quant_dtype: dtype)
-            assert _resolve_main_kv_cache_dtype(model, 0) == quant_dtype
-
-    @patch("tensor_cast.core.input_generator.get_attention_quant_config")
-    def test_resolve_main_kv_cache_dtype_non_v4_uses_attention_quant(self, mock_get_attn_quant):
-        mock_get_attn_quant.return_value = MagicMock(get_quant_dtype=lambda: torch.float8_e4m3fn)
-        model = MagicMock()
-        model.model_config.dtype = torch.bfloat16
-        model.model_config.hf_config = MagicMock(model_type="deepseek_v32")
-        model.text_config = None
-
-        assert _resolve_main_kv_cache_dtype(model, 0) == torch.float8_e4m3fn
+        for model_type, quant_dtype in (("deepseek_v4", torch.int8), ("deepseek_v32", torch.float8_e4m3fn)):
+            model.model_config.hf_config = MagicMock(model_type=model_type)
+            mock_get_attn_quant.return_value = MagicMock(
+                get_quant_dtype=lambda dtype=quant_dtype: dtype, is_mxfp_kv=False
+            )
+            assert _resolve_main_kv_cache_format(model, 0) == (quant_dtype, False)
 
     @patch("tensor_cast.core.input_generator.get_attention_quant_config", return_value=None)
-    def test_resolve_main_kv_cache_dtype_non_v4_fallback_to_model_dtype(self, _mock_get_attn_quant):
+    def test_resolve_main_kv_cache_format_non_v4_fallback_to_model_dtype(self, _mock_get_attn_quant):
         model = MagicMock()
         model.model_config.dtype = torch.bfloat16
         model.model_config.hf_config = MagicMock(model_type="deepseek_v32")
         model.text_config = None
 
-        assert _resolve_main_kv_cache_dtype(model, 0) == torch.bfloat16
+        assert _resolve_main_kv_cache_format(model, 0) == (torch.bfloat16, False)
 
     @patch("tensor_cast.core.input_generator.get_attention_quant_config")
     def test_resolve_indexer_cache_dtype_uses_attention_quant(self, mock_get_attn_quant):

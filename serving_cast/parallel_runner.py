@@ -32,10 +32,12 @@ import torch
 from tensor_cast import config
 from tensor_cast.core.model_runner import ModelRunner
 from tensor_cast.core.user_config import UserInputConfig
+from tensor_cast.performance_model.op_efficiency import OpEfficiencySummary, OpEfficiencyWorkbookError
 from tensor_cast.device import DeviceProfile
 from serving_cast.service.multimodal import UndeployableCandidateError
 from tensor_cast.layers.parallel_linear import InvalidHeadParallelismError
 from tensor_cast.model_config import InvalidLocalTPError
+from .service.disagg_throughput_optimizer import DisaggThroughputOptimizer
 from .service.optimizer_factory import OptimizerFactory
 from .service.optimizer_summary import OptimizerSummary
 from .service.pd_ratio_throughput_optimizer import PDRatioThroughputOptimizer
@@ -77,6 +79,31 @@ def _is_structural_candidate_error(exc: BaseException) -> bool:
     return "split_sizes" in text or "vision_tp" in text
 
 
+def _is_compile_failure(exc: BaseException) -> bool:
+    """True when the exception chain contains a torch.compile backend failure.
+
+    Compile failures (e.g. ``BackendCompilerFailed`` on an invalid shape for
+    this TP/EP/MTP layout) are candidate-scoped: other candidates compiled
+    fine, so the search should skip the offender instead of aborting. The
+    chain is walked because the failure usually arrives wrapped by the
+    executor call site. Import lazily: torch may be unimported in light
+    test contexts.
+    """
+    try:
+        from torch._dynamo.exc import BackendCompilerFailed, TorchDynamoException
+    except ImportError:
+        return False
+
+    seen: set[int] = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, (BackendCompilerFailed, TorchDynamoException)):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
 class ParallelRunner:
     def __init__(
         self,
@@ -116,6 +143,7 @@ class ParallelRunner:
         self._workload_cache = workload_cache
 
         self.summary_result = []
+        self._efficiency_replays = []
         max_batched_tokens = getattr(self.args, "max_batched_tokens", None)
         mtp_candidates = getattr(self.args, "num_mtp_token_sizes", None) or [self.args.num_mtp_tokens]
         fixed_num_mtp_tokens = self.args.num_mtp_tokens if len(mtp_candidates) == 1 else 0
@@ -222,6 +250,7 @@ class ParallelRunner:
                 if summary_list is None:
                     continue
                 self._add_summary_result(summary_list, self._combo_data(combo))
+        self._export_best_efficiency_workbook()
         return self.summary_result
 
     def _combo_data(self, combo: Optional[dict]) -> OptimizerData:
@@ -360,6 +389,7 @@ class ParallelRunner:
             summary_list = self._get_df_list(overwrite_optimizer_data)
             self._add_summary_result(summary_list, overwrite_optimizer_data)
 
+        self._export_best_efficiency_workbook()
         return self.summary_result
 
     def _run_pd_ratio(self) -> list[OptimizerSummary]:
@@ -443,6 +473,43 @@ class ParallelRunner:
             summary.set_pp_mixed_pd_overlap_approx(True)
         self.summary_result.append(summary)
 
+    def _uses_efficiency_workbook(self, user_input):
+        return (
+            getattr(user_input, "op_efficiency_profile", None) is not None
+            or getattr(user_input, "export_op_efficiency", None) is not None
+            or getattr(getattr(self, "args", None), "export_best_op_efficiency", False)
+        )
+
+    def _export_best_efficiency_workbook(self):
+        if not getattr(self.args, "export_best_op_efficiency", False):
+            return
+        replays = self._efficiency_replays
+        self._efficiency_replays = []
+        if replays:
+            summary = OptimizerSummary(self.summary_result[0].data_config)
+            summary.set_summary_df(
+                pd.concat(
+                    [entry[0].get_summary_df().assign(_efficiency_replay=i) for i, entry in enumerate(replays)],
+                    ignore_index=True,
+                )
+            )
+            best = summary.get_best_result_row()
+        else:
+            best = None
+        if best is None:
+            print("No configuration satisfies the current limits. Operator efficiency workbook was not exported.")
+            return
+
+        result, user_input, optimizer_data, disagg_mode = replays[int(best["_efficiency_replay"])]
+        batch = int(best["batch_size"])
+        replay_data = copy.copy(optimizer_data)
+        replay_data.max_batched_tokens = result.evaluated_max_batched_tokens
+        print(
+            f"Exporting operator efficiency workbook for best configuration: {best['parallel']}, batch_per_dp={batch}."
+        )
+        if self._submit_task(user_input, replay_data, disagg_mode, replay_batch=batch) is None:
+            print("The best configuration could not be replayed. Operator efficiency workbook was not exported.")
+
     def _get_model_runnner(self, user_input: UserInputConfig) -> ModelRunner:
         model_runner = None
         args = getattr(self, "args", None)
@@ -450,13 +517,15 @@ class ParallelRunner:
         try:
             from template_engine.runner_bridge import create_runner
 
-            if args is None:
+            if args is None or self._uses_efficiency_workbook(user_input):
                 model_runner = ModelRunner(user_input)
             else:
                 model_runner = create_runner(
                     user_input,
                     enabled=getattr(args, 'template_graph_optimization', True),
                 )
+        except OpEfficiencyWorkbookError:
+            raise
         except InvalidLocalTPError as exc:
             logger.warning("Skipping unsupported local TP candidate: %s", exc)
             return None
@@ -509,7 +578,7 @@ class ParallelRunner:
         (per-call legacy fallback keeps the original behaviour as the floor).
         """
         runner = self._build_base_model_runner(user_input)
-        if runner is None:
+        if runner is None or self._uses_efficiency_workbook(user_input):
             return runner
         from template_engine.runner_bridge import wrap_registered_runner
 
@@ -517,6 +586,8 @@ class ParallelRunner:
 
     def _build_base_model_runner(self, user_input: UserInputConfig) -> ModelRunner | None:
         """Original runner construction, extracted unchanged."""
+        if self._uses_efficiency_workbook(user_input):
+            return self._get_model_runnner(user_input)
         if self._workload_cache is None or not getattr(self.args, "template_graph_optimization", True):
             return self._get_model_runnner(user_input)
         if getattr(user_input, "enable_decode_kv_offload", False) or getattr(
@@ -957,6 +1028,19 @@ class ParallelRunner:
         """
         configs = list(user_configs) if user_configs is not None else list(self._get_user_config(is_prefill=is_prefill))
 
+        best_export = getattr(self.args, "export_best_op_efficiency", False)
+        if (
+            len(configs) != 1
+            and not best_export
+            and (
+                getattr(self.args, "export_op_efficiency", None) is not None
+                or (
+                    getattr(self.args, "op_efficiency_profile", None) is not None
+                    and getattr(self.args, "op_efficiency_match", "invocation") == "invocation"
+                )
+            )
+        ):
+            raise OpEfficiencyWorkbookError(f"Expected one fixed parallel configuration, got {len(configs)}.")
         executor_kwargs = {
             "max_workers": self.args.jobs,
             "initializer": self._worker_initializer,
@@ -969,6 +1053,12 @@ class ParallelRunner:
         if use_process_pool:
             executor_kwargs["mp_context"] = process_context or mp.get_context("spawn")
 
+        search_configs = configs
+        if best_export:
+            search_configs = [copy.copy(user_input) for user_input in configs]
+            for user_input in search_configs:
+                user_input.export_op_efficiency = None
+
         with self._executor_class(**executor_kwargs) as executor:
             results = executor.map(
                 partial(
@@ -976,11 +1066,20 @@ class ParallelRunner:
                     overwrite_optimizer_data=overwrite_optimizer_data,
                     disagg_mode=disagg_mode,
                 ),
-                configs,
+                search_configs,
             )
 
             try:
-                return [r for r in results if r is not None]
+                if best_export:
+                    replays = [
+                        (result, user_input, overwrite_optimizer_data, disagg_mode)
+                        for user_input, result in zip(configs, results, strict=True)
+                        if result is not None
+                    ]
+                    self._efficiency_replays.extend(replays)
+                    collected = [result for result, *_ in replays]
+                else:
+                    collected = [r for r in results if r is not None]
             except BrokenProcessPool:
                 logger.error(
                     "A worker process crashed unexpectedly during execution. "
@@ -993,6 +1092,19 @@ class ParallelRunner:
                 )
                 logger.error("Worker initializer: %s", self._worker_initializer)
                 raise
+
+            # Individual candidates may legitimately be skipped (undeployable
+            # layouts, per-candidate compile failures); surface the count so a
+            # silently thinned search is visible in the log.
+            skipped = len(configs) - len(collected)
+            if skipped:
+                logger.error(
+                    "%d of %d optimization candidates were skipped "
+                    "(failed or undeployable); see per-candidate warnings above.",
+                    skipped,
+                    len(configs),
+                )
+            return collected
 
     def _init_worker(self) -> None:
         """Initialize logging configuration for worker processes.
@@ -1042,6 +1154,8 @@ class ParallelRunner:
         user_input: UserInputConfig,
         overwrite_optimizer_data: OptimizerData,
         disagg_mode: Optional[bool] = None,
+        *,
+        replay_batch: int | None = None,
     ) -> Optional[OptimizerSummary]:
         """Submit a single optimization task.
 
@@ -1049,6 +1163,7 @@ class ParallelRunner:
             user_input: User input configuration.
             overwrite_optimizer_data: Optimizer data for this task.
             disagg_mode: Optional override for strategy selection.
+            replay_batch: Evaluate only this batch when exporting the best candidate.
 
         Returns:
             OptimizerSummary with optimization results or None.
@@ -1100,28 +1215,53 @@ class ParallelRunner:
                 task_optimizer_data.speculative_method = None
                 task_optimizer_data.acceptance_length = None
 
+            resolved_disagg_mode = self.args.disagg if disagg_mode is None else disagg_mode
+            if resolved_disagg_mode:
+                user_input = copy.copy(user_input)
+                user_input.decode_only = DisaggThroughputOptimizer.is_decode_phase(task_optimizer_data)
+                if user_input.decode_only and user_input.speculative_method == "dspark":
+                    # The target RequestInfo and draft attention add their own query windows.
+                    # Both use the same history, including the generated-output midpoint.
+                    user_input.context_length = (
+                        task_optimizer_data.get_decode_context_length() + task_optimizer_data.output_length // 2
+                    )
             # 2. Build one static-shape runner. Each shape is evaluated once and
             # then served from the latency table, so dynamic calibration only adds
             # expensive forwards for current large-model searches.
-            resolved_disagg_mode = self.args.disagg if disagg_mode is None else disagg_mode
-            if (
-                resolved_disagg_mode
-                and task_optimizer_data.ttft_limits is None
-                and user_input.speculative_method == "dspark"
-            ):
-                # The target RequestInfo adds the verification query separately.
-                # Draft attention owns its query window too, but needs the same
-                # representative history (including the generated-output midpoint).
-                user_input = copy.copy(user_input)
-                user_input.context_length = (
-                    task_optimizer_data.get_decode_context_length() + task_optimizer_data.output_length // 2
+            # Build/compile-stage failures are candidate-scoped (the graph of this
+            # particular TP/EP/MTP layout, e.g. a BackendCompilerFailed shape
+            # error): skip the candidate instead of aborting the whole search,
+            # mirroring UndeployableCandidateError below. Execution-stage errors
+            # (strategy.run) stay outside this guard and keep propagating.
+            try:
+                model_runner, strategy = self._build_static_runner(user_input, resolved_disagg_mode)
+            except Exception as exc:
+                self._failed_candidates = getattr(self, "_failed_candidates", 0) + 1
+                logger.error(
+                    "Skipping failed candidate TP %d PP %d (%d failed so far): %s: %s",
+                    user_input.tp_size,
+                    getattr(user_input, "pp_size", 1),
+                    self._failed_candidates,
+                    type(exc).__name__,
+                    exc,
                 )
-            model_runner, strategy = self._build_static_runner(user_input, resolved_disagg_mode)
+                return None
             if model_runner is None or strategy is None:
                 return None
-
             # 3. get strategy result
-            result = strategy.run(task_optimizer_data, self.args.batch_range)
+            if (
+                getattr(user_input, "op_efficiency_profile", None) is not None
+                or getattr(user_input, "export_op_efficiency", None) is not None
+            ):
+                result = self._run_with_efficiency_workbook(
+                    model_runner,
+                    strategy,
+                    task_optimizer_data,
+                    user_input,
+                    replay_batch=replay_batch,
+                )
+            else:
+                result = strategy.run(task_optimizer_data, self.args.batch_range)
 
             if not isinstance(result, OptimizerSummary) or len(result.get_summary_df()) == 0:
                 logger.warning(
@@ -1160,8 +1300,24 @@ class ParallelRunner:
             )
             return None
         except Exception as exc:
-            # ProcessPool cannot pickle many torch.compile exceptions (e.g. module
-            # objects inside BackendCompilerFailed). Re-raise a plain RuntimeError.
+            if _is_compile_failure(exc):
+                # Compile/graph failures can also surface lazily at execution time
+                # (per-batch-shape compilation inside strategy.run). They are
+                # candidate-scoped like build-stage ones: skip, don't abort.
+                self._failed_candidates = getattr(self, "_failed_candidates", 0) + 1
+                logger.error(
+                    "Skipping failed candidate TP %d PP %d (%d failed so far): %s: %s",
+                    user_input.tp_size,
+                    getattr(user_input, "pp_size", 1),
+                    self._failed_candidates,
+                    type(exc).__name__,
+                    exc,
+                )
+                return None
+            # Environment/configuration errors (profile missing, stage
+            # inconsistency, ...) fail every candidate: keep propagating. Do NOT
+            # re-raise the raw exception: ProcessPool cannot pickle many
+            # torch.compile exceptions (module objects inside BackendCompilerFailed).
             raise RuntimeError(
                 f"Optimizer worker failed (TP={user_input.tp_size}): {type(exc).__name__}: {exc}"
             ) from None
@@ -1170,6 +1326,57 @@ class ParallelRunner:
             # forward variants on exit as well, so later tasks in this process
             # do not inherit stale guards that exhaust the recompile limit.
             torch.compiler.reset()
+
+    def _run_with_efficiency_workbook(self, model_runner, strategy, optimizer_data, user_input, *, replay_batch):
+        from tensor_cast.performance_model.op_efficiency_workbook import OpEfficiencyReport
+
+        analytic = next(model for model in model_runner.perf_models if model.name == "analytic")
+        profile = analytic.op_efficiency_profile if replay_batch is None else None
+        summaries = (
+            {None: OpEfficiencySummary(profile)} if profile is not None and profile.match == "invocation" else {}
+        )
+        path = user_input.export_op_efficiency
+        report = OpEfficiencyReport(analytic.device_profile.name) if path is not None else None
+
+        def observe(runtime):
+            if profile is not None:
+                batch = optimizer_data.batch_size if profile.match == "operator" else None
+                if batch not in summaries:
+                    summaries[batch] = OpEfficiencySummary(profile)
+                summaries[batch].observe(runtime)
+            if report is not None:
+                report.observe(runtime)
+
+        model_runner.default_runtime_observer = observe
+        try:
+            if replay_batch is not None:
+                optimizer_data.batch_size = replay_batch
+                result = strategy.get_inference_info(optimizer_data)
+                if result.check_early_stop_flag():
+                    return None
+            else:
+                result = strategy.run(optimizer_data, self.args.batch_range)
+        finally:
+            model_runner.default_runtime_observer = None
+        for batch, summary in summaries.items():
+            candidate = ""
+            if batch is not None:
+                parallel = model_runner.model.model_config.parallel_config
+                candidate = (
+                    f" batch_per_dp={batch}, TP={parallel.tensor_parallel_size}, DP={parallel.data_parallel_size}, "
+                    f"PP={parallel.pipeline_parallel_size}, EP={parallel.expert_parallel_size}, "
+                    f"MoE-DP={parallel.moe_data_parallel_size}, DCP={parallel.decode_context_parallel_size}, "
+                    f"vision-TP={parallel.vision_tensor_parallel_size}, MTP={user_input.num_mtp_tokens}."
+                )
+            summary.print_info(user_input.op_efficiency_profile, candidate=candidate)
+        if report is not None and (replay_batch is None or not result.get_summary_df().empty):
+            try:
+                report.export_xlsx(path, profile=analytic.op_efficiency_profile)
+            except ValueError as exc:
+                logger.error("Operator efficiency workbook export failed: %s", exc)
+            else:
+                logger.info("Exported operator efficiency workbook to %s", path)
+        return result
 
     def _run_pd_phase(
         self,

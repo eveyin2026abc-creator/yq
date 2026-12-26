@@ -121,6 +121,16 @@ FUSION_PLUGIN = Param(
 )
 
 # Quantization Options (shared: QUANTIZE_LINEAR_ACTION, QUANTIZE_NON_EXPERT_LINEAR_ACTION, QUANTIZE_ATTENTION_ACTION, MXFP4_GROUP_SIZE + LMHEAD)
+QUANTIZE_CONFIG = Param(
+    name="quantize-config",
+    data_type="string",
+    default=None,
+    group="Quantization Options",
+    cli_dest="quantization_config",
+    cli_metavar="PATH",
+    cli_help="JSON weight overrides or a full quantization description; overrides the CLI quantization defaults.",
+)
+
 QUANTIZE_LMHEAD = Param(
     name="quantize-lmhead",
     data_type="boolean",
@@ -229,6 +239,15 @@ OP_EFFICIENCY_PROFILE = Param(
     group="Debug",
     cli_metavar="<FILE>",
     cli_help="Import per-operator compute, HBM, and communication efficiencies from an .xlsx workbook. Requires analytic.",
+)
+
+OP_EFFICIENCY_MATCH = Param(
+    name="op-efficiency-match",
+    data_type="string",
+    default="invocation",
+    choices=["invocation", "operator"],
+    group="Debug",
+    cli_help="Match imported overrides by invocation (default) or exact operator name.",
 )
 
 EXPORT_OP_EFFICIENCY = Param(
@@ -526,6 +545,7 @@ SPEC = ModuleSpec(
         S.COMPILATION_CONFIG,
         FUSION_PLUGIN,
         # Quantization Options
+        QUANTIZE_CONFIG,
         S.QUANTIZE_LINEAR_ACTION,
         S.QUANTIZE_NON_EXPERT_LINEAR_ACTION,
         QUANTIZE_LMHEAD,
@@ -587,6 +607,8 @@ SPEC = ModuleSpec(
         ValidatorRef(name="moeProductEqNumDevices", fn=V.moe_product_eq_num_devices),
         ValidatorRef(name="perLayerProductEqNumDevices", fn=V.per_layer_product_eq_num_devices),
         ValidatorRef(name="sharedExpertMutex", fn=V.shared_expert_mutex),
+        ValidatorRef(name="redundantExpertsRequireEp", fn=V.redundant_experts_require_ep),
+        ValidatorRef(name="externalSharedExpertsRequireEp", fn=V.external_shared_experts_require_ep),
         ValidatorRef(name="effectiveLenGe1", fn=V.effective_len_ge1),
         ValidatorRef(
             name="draftDependentsRequireMethod",
@@ -606,5 +628,6 @@ SPEC = ModuleSpec(
             fn=V.speculative_tokens_positive,
             wants_provided=True,
         ),
+        ValidatorRef(name="profilingDatabaseRequired", fn=V.validate_profiling_database),
     ],
 )

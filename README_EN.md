@@ -16,9 +16,15 @@ English | [简体中文](./README.md)
 
 ## ✨ What's New
 
+| Release | GitCode release date | Release notes |
+| --- | --- | --- |
+| MindStudio Modeling 26.3.0 | 2026-12-19 | [Release notes](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.3.0.B090_001) |
+| MindStudio Modeling 26.2.0 | 2026-10-16 | [Release notes](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.2.0.B110_001) |
+| MindStudio Modeling 26.1.0 | 2026-07-27 | [Release notes](https://gitcode.com/Ascend/msmodeling/releases/tag_MindStudio_26.1.0.B100_002) |
+
 <span style="font-size:14px;">
 
-We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, GLM, and MiniMax. Click a series name to expand and view the newly added support entries.<br>
+We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, GLM, MiniMax, and Step. Click a series name to expand and view the newly added support entries.<br>
 
 <details>
 <summary><b>DeepSeek Series</b></summary>
@@ -33,6 +39,7 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 <details>
 <summary><b>Kimi Series</b></summary>
 
+🔹 **[Dec 3, 2026]**: msModeling adds support for **Kimi-K3.1-Pro** with text input.<br>
 🔹 **[Aug 27, 2026]**: msModeling adds support for the **Kimi-K3** model.<br>
 🔹 **[Jun 11, 2026]**: msModeling adds support for the **Kimi-K2.6** model.<br>
 🔹 **[May 27, 2026]**: msModeling adds support for the **Kimi-K2.5** model.<br>
@@ -43,6 +50,7 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 <details>
 <summary><b>Qwen Series</b></summary>
 
+🔹 **[Oct 29, 2026]**: msModeling adds support for **Qwen3.8-Flash-Next** (requires `transformers>=5.16.0,<5.17.0`).<br>
 🔹 **[Aug 27, 2026]**: msModeling adds support for the **Qwen3.8 series** models.<br>
 🔹 **[Jul 14, 2026]**: msModeling adds image-input support for **Qwen3.6**.<br>
 🔹 **[Jul 14, 2026]**: msModeling adds text-input support for **Qwen3.6 Dense/MoE**.<br>
@@ -57,6 +65,7 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 <details>
 <summary><b>GLM Series</b></summary>
 
+🔹 **[Oct 14, 2026]**: msModeling supports MTP speculative decoding simulation for **GLM-5.3-Flash**.<br>
 🔹 **[Sep 16, 2026]**: msModeling adds support for the **GLM-5.3-Flash** model.<br>
 🔹 **[Jul 7, 2026]**: msModeling adds support for the **GLM5.2** model.<br>
 🔹 **[Jun 4, 2026]**: msModeling adds support for the **GLM5.1** model.<br>
@@ -67,6 +76,8 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 
 <details>
 <summary><b>MiniMax Series</b></summary>
+
+🔹 **[Nov 12, 2026]**: msModeling adds support for **MiniMax-M3.1-Flash**.<br>
 🔹 **[Jul 31, 2026]**: msModeling adds support for the **MiniMax M3** model.<br>
 🔹 **[Jun 25, 2026]**: msModeling adds support for the **MiniMax M2.7** model.<br>
 🔹 **[May 29, 2026]**: msModeling adds support for the **MiniMax M2.5** model.<br>
@@ -78,21 +89,6 @@ We continue to support mainstream Chinese LLMs, including DeepSeek, Kimi, Qwen, 
 <summary><b>Step Series</b></summary>
 
 🔹 **[Oct 26, 2026]**: msModeling adds support for the **Step 5 Preview** model with text and image inputs.<br>
-
-</details>
-
-<details>
-<summary><b>Recent Feature Updates</b></summary>
-
-🔹 **[Sep 15, 2026]**: Adds a calibrated analytical performance model that uses calibrated profiles to correct the Roofline latency estimates.<br>
-🔹 **[Sep 14, 2026]**: Adds support for joint search of pipeline parallelism (PP) with MTP, DFlash, and DSpark speculative decoding.<br>
-🔹 **[Sep 8, 2026]**: Adds an AI agent closed-loop optimization mode to OptiX.<br>
-🔹 **[Sep 2, 2026]**: Adds pipeline parallelism (PP) search and explicit layer partitioning to serving throughput optimization.<br>
-🔹 **[Aug 27, 2026]**: Adds query-driven shape grid generation and standalone MicroBench replay to the Profiling data tool.<br>
-🔹 **[Aug 26, 2026]**: Adds support for Atlas A5 series device profiles.<br>
-🔹 **[Aug 21, 2026]**: Adds support for DFlash and DSpark speculative decoding to model and serving simulation.<br>
-🔹 **[Aug 4, 2026]**: Adds a Theory↔Runtime model diagnostic tool for structure and operator call reconciliation.<br>
-🔹 **[Aug 3, 2026]**: Adds simulation and search for decode context parallelism (DCP).<br>
 
 </details>
 
@@ -111,10 +107,15 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 MTP, DFlash, and DSpark speculative decoding simulation<br>
 🔹 Compilation and graph optimization, and multi-stream compute-communication overlap<br>
 🔹 Quantization simulation, including `W8A8`, `W4A8`, `FP8`, `W4A4_MXFP`, `W4A8_MXFP`, `W8A8_MXFP`, and `HIF8`<br>
-🔹 Parallelism and MoE extensions, including TP, DP, EP, PP, and DCP, as well as fine-grained parallelism such as Embedding TP and Vision TP<br>
-🔹 Switching among the Roofline, calibrated analytical, and Profiling performance models<br>
-🔹 Chrome Trace and debugging<br>
-🔹 DiT simulation for video generation, including Ulysses, CFG, and DiT Cache<br>
+🔹 W4A8_MXFP mixed-precision simulation with fused expert GMM and SwiGLU on Atlas A5 devices<br>
+🔹 Parallelism and MoE extensions (TP, DP, EP, PP), including Embedding TP, Vision TP, and per-stage PP latency and memory reports<br>
+🔹 Prefill context parallelism (PCP) and decode context parallelism (DCP) simulation with memory and execution time estimates<br>
+🔹 Choice of Roofline, calibrated analytical, and Profiling models, with calibration profiles to refine Roofline latency estimates<br>
+🔹 Roofline reports for all operators, Excel import of utilization settings, and per-operator utilization tuning for throughput optimization<br>
+🔹 Query-driven shape grid generation and standalone MicroBench replay for Profiling data<br>
+🔹 Theory↔Runtime diagnostics to compare model structure and operator call counts<br>
+🔹 Chrome Trace export for operator timelines and compiled graph export for debugging<br>
+🔹 Diffusers-based DiT simulation for video generation with Ulysses and CFG parallelism and DiT Cache<br>
 
 </details>
 
@@ -123,11 +124,14 @@ Click a module name to expand the list of **supported features**.<br>
 
 🔹 Throughput optimization for LLM and VLM workloads under constraints such as TTFT, TPOT, and serving cost<br>
 🔹 PD modes, including colocation, disaggregation, and ratio-based deployment<br>
-🔹 Parallel strategy search, including TP, EP, MOE-DP, PP, and DCP<br>
+🔹 Parallel strategy search (TP, EP, MOE-DP, PP, DCP) with explicit layer partitioning across pipeline stages<br>
 🔹 MTP, DFlash, and DSpark speculative decoding configuration search, with support for joint search with PP<br>
+🔹 DSpark adaptive verification simulation for text-only requests with PP=1<br>
 🔹 Chunked prefill simulation<br>
-🔹 Prefix Cache simulation<br>
-🔹 Variable-length workload simulation<br>
+🔹 Per-instance concurrency limits and capacity planning to estimate the minimum device count for target QPS and latency constraints<br>
+🔹 Prefix and multimodal encoder cache simulation with cache configuration search for colocated deployments<br>
+🔹 KV cache offload simulation to estimate device memory savings and data transfer overhead<br>
+🔹 Variable-length inputs for colocated deployments, disaggregated prefill, and chunked prefill<br>
 🔹 Multi-stream compute-communication overlap<br>
 🔹 Cross-hardware comparison<br>
 
@@ -139,6 +143,7 @@ Click a module name to expand the list of **supported features**.<br>
 🔹 LLM and VL forward-pass simulation, and video generation simulation<br>
 🔹 Throughput optimization experiments, including PD colocation, disaggregation, and ratio-based deployment<br>
 🔹 Command preview and task caching<br>
+🔹 Switch between Benchmark and full configuration modes for throughput optimization, with a streamlined Benchmark form for comparing configurations<br>
 🔹 Result display and export, including charts, tables, device memory and operator details, and Excel files<br>
 
 </details>
@@ -147,6 +152,8 @@ Click a module name to expand the list of **supported features**.<br>
 <summary><b>Serving Optimization Based on Real-World Measurements</b></summary>
 
 🔹 Serving framework optimization based on real-world measurements using particle swarm optimization (PSO) and Early Rejection, as well as AI agent closed-loop optimization<br>
+🔹 AI agent tuning for colocated and disaggregated multi-host deployments, with prefill-to-decode instance ratio search across heterogeneous clusters<br>
+🔹 OptiX benchmark early stopping during PSO and FineTune optimization for colocated multi-host vLLM deployments and fully deployed vLLM prefill/decode clusters<br>
 🔹 Multi-engine support, including vLLM and MindIE, as well as evaluation strategies<br>
 🔹 Custom optimization configurations and checkpoint-based resumption<br>
 

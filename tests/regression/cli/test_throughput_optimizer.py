@@ -42,6 +42,41 @@ DISAGG_DECODE_TITLE_RE = (
 )
 
 
+@pytest.mark.parametrize("ttft_limit", [10, 1])
+def test_optimizer_replays_best_feasible_candidate(monkeypatch, capsys, ttft_limit):
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from serving_cast.parallel_runner import ParallelRunner
+    from serving_cast.service.optimizer_summary import OptimizerSummary
+
+    runner = ParallelRunner.__new__(ParallelRunner)
+    runner.args = SimpleNamespace(export_best_op_efficiency=True)
+    data = SimpleNamespace(ttft_limits=ttft_limit, tpot_limits=None, max_batched_tokens=128)
+    winner, rejected = OptimizerSummary(data), OptimizerSummary(data)
+    for result, tp, ttft, tps in [(winner, 1, 2, 100), (rejected, 2, 12, 200)]:
+        result.set_summary_df(
+            pd.DataFrame([dict(parallel=f"TP={tp}", batch_size=tp + 1, ttft=ttft, tpot=0, **{"token/s": tps})])
+        )
+    data.max_batched_tokens = None
+    config = SimpleNamespace(tp_size=1)
+    runner._efficiency_replays = [(winner, config, data, True), (rejected, None, data, True)]
+    runner.summary_result = [winner]
+
+    replay = Mock(return_value=None)
+    monkeypatch.setattr(runner, "_submit_task", replay)
+    runner._export_best_efficiency_workbook()
+    if ttft_limit == 1:
+        replay.assert_not_called()
+    else:
+        replay.assert_called_once()
+        user_input, replay_data, disagg = replay.call_args.args
+        assert user_input is config and disagg and replay_data.max_batched_tokens == 128
+        assert replay.call_args.kwargs == {"replay_batch": 2}
+        assert "workbook was not exported" in capsys.readouterr().out
+
+
 class TestThroughputOptimizer(TestCase):
     """Performance analysis script system test class"""
 
@@ -547,6 +582,33 @@ class TestThroughputOptimizer(TestCase):
         with patch.object(sys, "argv", argv):
             with self.assertRaises(SystemExit):
                 throughput_optimizer_module.arg_parse()
+
+    def test_arg_parse_rejects_pp_layer_partition_sum_mismatch(self):
+        from types import SimpleNamespace
+
+        from cli.inference import throughput_optimizer as throughput_optimizer_module
+
+        argv = [
+            "throughput_optimizer",
+            "--input-length=1",
+            "--output-length=1",
+            "test-model",
+            "--num-devices=2",
+            "--pp-sizes=2",
+            "--pp-layer-partitions=[[5,6]]",
+        ]
+
+        with (
+            patch.object(sys, "argv", argv),
+            patch(
+                "tensor_cast.transformers.utils.AutoModelConfigLoader.load_config",
+                return_value=SimpleNamespace(num_hidden_layers=28),
+            ),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            throughput_optimizer_module.arg_parse()
+
+        self.assertEqual(raised.exception.code, 2)
 
     def test_arg_parse_rejects_missing_input_length(self):
         from cli.inference import throughput_optimizer as throughput_optimizer_module

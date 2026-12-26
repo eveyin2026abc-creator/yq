@@ -24,6 +24,7 @@ argparse's built-in error style).
 from __future__ import annotations
 
 import sys
+import types
 from unittest.mock import patch
 
 import pytest
@@ -75,6 +76,37 @@ class TestValidatorIntegration:
         if moe_tp is not None:
             argv.extend(["--moe-tp-size", str(moe_tp)])
         assert self._parse("text_generate", argv).pp_size == 4
+
+    @pytest.mark.parametrize("component", ["o-proj", "mlp", "lmhead"])
+    @pytest.mark.parametrize("explicit_tp", [False, True])
+    def test_text_generate_component_dp_accounts_for_pcp(self, component, explicit_tp, capsys):
+        argv = [
+            "--model-id",
+            "Qwen/Qwen3-0.6B",
+            "--num-devices",
+            "16",
+            "--tp-size",
+            "2",
+            "--pp-size",
+            "2",
+            "--pcp-size",
+            "2",
+            "--dcp-size",
+            "2",
+            "--num-queries",
+            "2",
+            "--query-length",
+            "16",
+        ]
+        if explicit_tp:
+            argv += [f"--{component}-tp-size", "2"]
+        dp_option = f"--{component}-dp-size"
+        ns = self._parse("text_generate", [*argv, dp_option, "2"])
+        assert getattr(ns, f"{component.replace('-', '_')}_dp_size") == 2
+        with pytest.raises(SystemExit) as error:
+            self._parse("text_generate", [*argv, dp_option, "4"])
+        assert error.value.code == 2
+        assert dp_option.removeprefix("--") in capsys.readouterr().err
 
     def test_moe_global_group_cannot_span_pipeline_stages(self):
         assert (
@@ -148,6 +180,55 @@ class TestValidatorIntegration:
         )
         assert ns.tp_size == 8
         assert ns.num_devices == 8
+
+    @pytest.mark.parametrize(
+        ("flag", "message"),
+        [
+            ("--enable-redundant-experts", "enable_redundant_experts requires ep_size > 1"),
+            ("--enable-external-shared-experts", "enable_external_shared_experts requires ep_size > 1"),
+        ],
+    )
+    def test_text_generate_expert_placement_flags_require_ep(self, flag, message, capsys):
+        """tg: redundant/external expert flags are rejected at parse time for EP=1.
+
+        The model builder has no EP=1 layout for them and used to fail with a
+        bare AssertionError after model construction started.
+        """
+        with pytest.raises(SystemExit) as exc_info:
+            self._parse(
+                "text_generate",
+                [
+                    "--model-id",
+                    "Qwen/Qwen3-30B-A3B",
+                    "--num-queries",
+                    "1",
+                    "--query-length",
+                    "128",
+                    flag,
+                ],
+            )
+        assert exc_info.value.code == 2
+        assert message in capsys.readouterr().err
+
+    def test_text_generate_redundant_experts_with_ep_passes(self):
+        """tg: EP>1 keeps the documented redundant-experts layout accepted."""
+        ns = self._parse(
+            "text_generate",
+            [
+                "--model-id",
+                "Qwen/Qwen3-30B-A3B",
+                "--num-devices",
+                "2",
+                "--ep-size",
+                "2",
+                "--num-queries",
+                "1",
+                "--query-length",
+                "128",
+                "--enable-redundant-experts",
+            ],
+        )
+        assert ns.enable_redundant_experts is True
 
     def test_throughput_optimizer_parallel_combo(self, capsys):
         """to: invalid parallel combo → validator error."""
@@ -485,6 +566,117 @@ class TestBlockSparseAttentionRejectsQuantization:
         assert "blockSparseAttentionRejectsAttentionQuantization" in [v.name for v in spec.validators]
 
 
+# ── video_generate: minimum spatial size ──────────────────────────────
+
+
+class TestMinSpatialSize:
+    """height/width latent grid must be at least one transformer spatial patch."""
+
+    @staticmethod
+    def _config(overrides=None):
+        model_config = {
+            "_class_name": "WanTransformer3DModel",
+            "patch_size": [1, 2, 2],
+        }
+        model_config.update(overrides or {})
+        transformer_config = types.SimpleNamespace(model_config=model_config)
+        return types.SimpleNamespace(transformer_config=transformer_config)
+
+    def test_below_patch_rejected(self):
+        config = self._config()
+        msg = V.validate_min_spatial_size({"height": 15, "width": 15, "model_config": config}, set())
+        assert msg is not None
+        assert "smaller than the transformer spatial patch" in msg
+        assert "--height must be >= 16" in msg
+        assert "--width must be >= 16" in msg
+
+    def test_at_patch_passes(self):
+        config = self._config()
+        assert V.validate_min_spatial_size({"height": 16, "width": 16, "model_config": config}, set()) is None
+
+    def test_hunyuan_int_patch_rejected(self):
+        config = self._config({"_class_name": "HunyuanVideoTransformer3DModel", "patch_size": 2})
+        msg = V.validate_min_spatial_size({"height": 15, "width": 16, "model_config": config}, set())
+        assert msg is not None and "--height must be >= 16" in msg
+        assert V.validate_min_spatial_size({"height": 16, "width": 16, "model_config": config}, set()) is None
+
+    def test_missing_model_config_skipped_without_network(self):
+        """Plain CLI parse / Web UI params have no loaded model_config → safe no-op."""
+        assert V.validate_min_spatial_size({"height": 1, "width": 1}, set()) is None
+        assert V.validate_min_spatial_size({"height": 1, "width": 1, "model_config": None}, set()) is None
+
+    def test_spatial_patch_single_element_sequence_and_int(self):
+        from cli.registry.validators import _transformer_spatial_patch
+
+        assert _transformer_spatial_patch((2,)) == (2, 2)
+        assert _transformer_spatial_patch([2]) == (2, 2)
+        assert _transformer_spatial_patch(2) == (2, 2)
+
+    def test_extract_transformer_model_config_branches(self):
+        from cli.registry.validators import _extract_transformer_model_config
+
+        model_cfg = {"_class_name": "WanTransformer3DModel", "patch_size": [1, 2, 2]}
+
+        # dict wrapper, transformer_config dict without nested model_config
+        assert _extract_transformer_model_config({"transformer_config": model_cfg}) == model_cfg
+        # dict wrapper, transformer_config dict with nested model_config
+        assert _extract_transformer_model_config({"transformer_config": {"model_config": model_cfg}}) == model_cfg
+        # dict wrapper, nested model_config is not a dict
+        assert _extract_transformer_model_config({"transformer_config": {"model_config": 123}}) is None
+        # dict wrapper, transformer_config object
+        tc_obj = types.SimpleNamespace(model_config=model_cfg)
+        assert _extract_transformer_model_config({"transformer_config": tc_obj}) == model_cfg
+        assert _extract_transformer_model_config({"transformer_config": types.SimpleNamespace()}) is None
+        assert (
+            _extract_transformer_model_config({"transformer_config": types.SimpleNamespace(model_config="bad")}) is None
+        )
+        # bare transformer config dict
+        assert _extract_transformer_model_config(model_cfg) == model_cfg
+        # runtime-like object with transformer_config object
+        runtime_obj = types.SimpleNamespace(transformer_config=types.SimpleNamespace(model_config=model_cfg))
+        assert _extract_transformer_model_config(runtime_obj) == model_cfg
+        assert (
+            _extract_transformer_model_config(types.SimpleNamespace(transformer_config=types.SimpleNamespace())) is None
+        )
+        assert (
+            _extract_transformer_model_config(
+                types.SimpleNamespace(transformer_config=types.SimpleNamespace(model_config="bad"))
+            )
+            is None
+        )
+        # runtime-like object with dict transformer_config
+        assert _extract_transformer_model_config(types.SimpleNamespace(transformer_config=model_cfg)) == model_cfg
+        assert (
+            _extract_transformer_model_config(types.SimpleNamespace(transformer_config={"model_config": model_cfg}))
+            == model_cfg
+        )
+        assert (
+            _extract_transformer_model_config(types.SimpleNamespace(transformer_config={"model_config": "bad"})) is None
+        )
+        # object missing transformer_config
+        assert _extract_transformer_model_config(types.SimpleNamespace()) is None
+
+    def test_height_or_width_none_skipped(self):
+        config = self._config()
+        assert V.validate_min_spatial_size({"height": None, "width": 16, "model_config": config}, set()) is None
+        assert V.validate_min_spatial_size({"height": 16, "width": None, "model_config": config}, set()) is None
+
+    def test_non_integer_height_or_width_skipped(self):
+        config = self._config()
+        assert V.validate_min_spatial_size({"height": "bad", "width": 16, "model_config": config}, set()) is None
+        assert V.validate_min_spatial_size({"height": 16, "width": "bad", "model_config": config}, set()) is None
+        assert V.validate_min_spatial_size({"height": [16], "width": 16, "model_config": config}, set()) is None
+
+    def test_bare_dict_config_with_single_element_patch(self):
+        config = {"_class_name": "WanTransformer3DModel", "patch_size": (2,)}
+        msg = V.validate_min_spatial_size({"height": 15, "width": 16, "model_config": config}, set())
+        assert msg is not None and "--height must be >= 16" in msg
+
+    def test_spec_wires_validator(self):
+        spec = get_spec("video_generate")
+        assert "minSpatialSize" in [v.name for v in spec.validators]
+
+
 # ── Capacity planning: derived --num-devices ─────────────────────────
 
 
@@ -723,3 +915,117 @@ def test_retired_mx_action_spellings_accept_arbitrary_case():
     assert parse_fn("w4a4-mxfp") is QuantizeLinearAction.W4A4_MXFP
     with pytest.raises(Exception, match="invalid choice 'MXFP16'"):
         parse_fn("MXFP16")
+
+
+class TestProfilingDatabaseValidator:
+    """--performance-model profiling requires --profiling-database-path."""
+
+    def test_profiling_without_database_path_rejected(self):
+        msg = V.validate_profiling_database({"performance-model": ["profiling"], "profiling-database-path": None})
+        assert msg == "--profiling-database-path is required when using --performance-model profiling"
+
+    def test_profiling_with_database_path_passes(self):
+        params = {"performance-model": ["analytic", "profiling"], "profiling-database-path": "/tmp/db"}
+        assert V.validate_profiling_database(params) is None
+
+    def test_non_profiling_and_string_form(self):
+        assert V.validate_profiling_database({}) is None
+        assert V.validate_profiling_database({"performance-model": None}) is None
+        assert V.validate_profiling_database({"performance-model": ["analytic"]}) is None
+        assert V.validate_profiling_database({"performance-model": "profiling"}) == (
+            "--profiling-database-path is required when using --performance-model profiling"
+        )
+
+
+class TestPpLayerPartitionsValidator:
+    """--pp-layer-partitions cross-field validation."""
+
+    @staticmethod
+    def _patch_layers(return_value=None, side_effect=None):
+        return patch(
+            "tensor_cast.transformers.utils.AutoModelConfigLoader.load_config",
+            return_value=return_value,
+            side_effect=side_effect,
+        )
+
+    def test_absent_partitions_passes(self):
+        assert V.validate_pp_layer_partitions({}) is None
+
+    def test_structural_json_errors_defer_to_arg_parse(self):
+        assert V.validate_pp_layer_partitions({"pp-layer-partitions": "{bad"}) is None
+        assert V.validate_pp_layer_partitions({"pp-layer-partitions": "[1, 2]"}) is None
+        assert V.validate_pp_layer_partitions({"pp-layer-partitions": 123}) is None
+
+    def test_missing_pp_sizes_rejected(self):
+        msg = V.validate_pp_layer_partitions({"pp-layer-partitions": "[[5, 6]]", "pp-sizes": None})
+        assert msg == "--pp-layer-partitions requires --pp-sizes to be provided"
+
+    def test_invalid_pp_sizes_returns_error(self):
+        params = {
+            "pp-layer-partitions": "[[5, 6]]",
+            "pp-sizes": [4],
+            "num-devices": 2,
+            "model-id": "test-model",
+        }
+        msg = V.validate_pp_layer_partitions(params)
+        assert msg is not None and msg.startswith("--pp-sizes:")
+
+    def test_auto_mode_without_explicit_pp_sizes_skipped(self):
+        params = {"pp-layer-partitions": "[[5, 6]]", "pp-sizes": [], "num-devices": None}
+        assert V.validate_pp_layer_partitions(params) is None
+
+    def test_sum_mismatch_rejected(self):
+        params = {
+            "pp-layer-partitions": "[[5, 6]]",
+            "pp-sizes": [2],
+            "num-devices": 2,
+            "model-id": "test-model",
+        }
+        with self._patch_layers(types.SimpleNamespace(num_hidden_layers=28)):
+            msg = V.validate_pp_layer_partitions(params)
+        assert msg is not None and msg.startswith("--pp-layer-partitions:")
+
+    def test_valid_partitions_pass_with_get_text_config(self):
+        text_config = types.SimpleNamespace(num_hidden_layers=11)
+        config = types.SimpleNamespace(get_text_config=lambda: text_config)
+
+        def params():
+            return {
+                "pp-layer-partitions": "[[5, 6]]",
+                "pp-sizes": [2],
+                "num-devices": None,
+                "model-id": "test-model",
+            }
+
+        with self._patch_layers(config):
+            assert V.validate_pp_layer_partitions(params()) is None
+
+    def test_unavailable_layer_count_skips_semantic_check(self):
+        params = {
+            "pp-layer-partitions": "[[5, 6]]",
+            "pp-sizes": [2],
+            "num-devices": 2,
+            "model-id": "test-model",
+        }
+        with self._patch_layers(types.SimpleNamespace()):
+            assert V.validate_pp_layer_partitions(params) is None
+        with self._patch_layers(side_effect=OSError("no model")):
+            assert V.validate_pp_layer_partitions(params) is None
+
+    def test_plain_list_input_and_uncovered_partition_errors(self):
+        params = {
+            "pp-layer-partitions": [[5, 6]],
+            "pp-sizes": [2, 4],
+            "num-devices": 4,
+            "model-id": "test-model",
+        }
+        with self._patch_layers(types.SimpleNamespace(num_hidden_layers=11)):
+            msg = V.validate_pp_layer_partitions(params)
+        assert msg is not None and msg.startswith("--pp-layer-partitions:")
+
+    def test_validator_is_registered_in_specs(self):
+        for module_id in ("text_generate", "throughput_optimizer"):
+            names = [v.name for v in get_spec(module_id).validators]
+            assert "profilingDatabaseRequired" in names
+        names = [v.name for v in get_spec("throughput_optimizer").validators]
+        assert "ppLayerPartitions" in names

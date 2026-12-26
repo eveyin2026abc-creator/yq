@@ -59,7 +59,9 @@ def _(
     value: torch.Tensor,
     kv_cache: torch.Tensor,
     slot_mapping: torch.Tensor,
+    key_scale: Optional[torch.Tensor] = None,
 ) -> None:
+    """Write new K/V rows and optional K descales into the cache."""
     pass
 
 
@@ -145,8 +147,15 @@ def _(
     v_head_dim: int,
     sinks: Optional[torch.Tensor],
     out_dtype: torch.dtype,
+    sliding_window: Optional[int] = None,
 ) -> torch.Tensor:
-    """Fused MiMo V2 attention with asymmetric QK and V head dimensions."""
+    """MiMo attention cost mode. None keeps the legacy dense estimate.
+
+    Pro uses causal attention with zero for full history or a positive
+    window width including the current token.
+    """
+    if sliding_window is not None and sliding_window < 0:
+        raise ValueError("MiMo V2 sliding_window must be non-negative")
     if qk_head_dim <= 0 or v_head_dim <= 0:
         raise ValueError("MiMo V2 attention head dimensions must be positive")
     if query.shape[-1] % qk_head_dim != 0:
@@ -217,9 +226,13 @@ def _(
     query_offset: Optional[torch.Tensor],
     kv_scale: torch.Tensor,
     kv_offset: Optional[torch.Tensor],
-    attention_prob_scale: torch.Tensor,
+    attention_prob_scale: Optional[torch.Tensor],
     attention_prob_offset: Optional[torch.Tensor],
     out_dtype: Optional[torch.dtype],
+    value_scale: Optional[torch.Tensor] = None,
+    seq_lens_values: Optional[list[int]] = None,
+    query_lens_values: Optional[list[int]] = None,
+    schedule: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Quantized version of normal attention: MHA/GQA/MQA
@@ -239,6 +252,9 @@ def _(
         query_scale/query_offset: quant param for query, per-tensor or per-token
         kv_scale/kv_offset: quant param for KV cache, per-tensor or per channel (along head_size)
         attention_prob_scale/attention_prob_offset: quant param for input of the second BMM
+
+    With value_scale, Q is TND, K/V are PA_NZ, kv_scale is the paged K descale,
+    and the host length values describe the requests even during graph capture.
     """
     if out_dtype is None:
         out_dtype = query.dtype

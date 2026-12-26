@@ -33,9 +33,11 @@ from ..config.base_config import (
     simulate_flag,
 )
 from ..config.config import DecodeContext, field_to_param, map_param_with_value
+from ..failure import ProcessRole
 from ..logging import (
     LogStage,
     format_evaluation_failure,
+    format_failure_report,
     resolve_log_level as resolve_optix_env_log_level,
     set_log_level,
 )
@@ -177,7 +179,7 @@ class PSOOptimizer(PerformanceTuner):
         max_attempts = 2
         for attempt in range(1, max_attempts + 1):
             try:
-                return optimizer.optimize(self.op_func, iters=self.iters)
+                return optimizer.optimize(self.op_func, iters=self.iters, verbose=False)
             except ValueError as error:
                 should_retry = attempt < max_attempts and self._pso_state_allows_retry(optimizer)
                 if not should_retry:
@@ -331,29 +333,32 @@ class PSOOptimizer(PerformanceTuner):
             scheduler_run = self._run_reused_simulator_evaluation
         with logger.contextualize(iter=current_iteration, stage=LogStage.SEARCH.value):
             for i in range(n_particles):
-                x[i], decode_context = self._normalize_particle_position(x[i], i, n_particles, current_iteration)
-                param_key = tuple(np.round(x[i], decimals=6))
-                if self._skip_if_duplicate(param_key, i, current_iteration, x[i], decode_context):
-                    generate_speed.append(inf)
-                    continue
-                try:
-                    _res = scheduler_run(x[i], self.target_field, decode_context=decode_context)
-                    if self.scheduler.last_outcome and self.scheduler.last_outcome.status == RunStatus.FAILED:
-                        logger.bind(particle=i).warning(
-                            "Evaluation failed, fitness=inf: {}",
-                            format_evaluation_failure(self.scheduler, self.scheduler.error_info),
-                        )
+                # Bind the particle index for the whole evaluation so every line it emits
+                # (service/benchmark start, eval paths, save_result) carries "p=<i>".
+                with logger.contextualize(particle=i):
+                    x[i], decode_context = self._normalize_particle_position(x[i], i, n_particles, current_iteration)
+                    param_key = tuple(np.round(x[i], decimals=6))
+                    if self._skip_if_duplicate(param_key, i, current_iteration, x[i], decode_context):
+                        generate_speed.append(inf)
+                        continue
+                    try:
+                        _res = scheduler_run(x[i], self.target_field, decode_context=decode_context)
+                        if self.scheduler.last_outcome and self.scheduler.last_outcome.status == RunStatus.FAILED:
+                            logger.warning(
+                                "Evaluation failed, fitness=inf: {}",
+                                format_evaluation_failure(self.scheduler, self.scheduler.error_info),
+                            )
+                            _fitness = inf
+                        else:
+                            _fitness = self.minimum_algorithm(_res)
+                    except OptimizerError:
+                        raise
+                    except Exception as e:
+                        logger.warning("Evaluation failed, fitness=inf: {}", e)
                         _fitness = inf
-                    else:
-                        _fitness = self.minimum_algorithm(_res)
-                except OptimizerError:
-                    raise
-                except Exception as e:
-                    logger.bind(particle=i).warning("Evaluation failed, fitness=inf: {}", e)
-                    _fitness = inf
-                self.scheduler.save_result(fitness=_fitness, stop_service=self.manage_simulator_lifecycle)
-                generate_speed.append(_fitness)
-                logger.trace("Particle {} fitness {}", i, _fitness)
+                    self.scheduler.save_result(fitness=_fitness, stop_service=self.manage_simulator_lifecycle)
+                    generate_speed.append(_fitness)
+                    logger.trace("Particle {} fitness {}", i, _fitness)
         return np.array(generate_speed)
 
     def constructing_bounds(self) -> tuple[tuple, tuple]:
@@ -386,6 +391,61 @@ class PSOOptimizer(PerformanceTuner):
                 field.name: deepcopy(field.value) for field in measured_fields
             }
 
+    # Entry points that start the service themselves; every other one reuses a live one.
+    SERVICE_DRIVEN_ENTRY_POINTS = frozenset({"run", "run_with_request_rate", "_run_complete_evaluation"})
+
+    @staticmethod
+    def _driven_role(run_method) -> ProcessRole:
+        """The process a refinement entry point drives, so a caller cannot mislabel it."""
+        name = getattr(run_method, "__name__", "")
+        return ProcessRole.SERVICE if name in PSOOptimizer.SERVICE_DRIVEN_ENTRY_POINTS else ProcessRole.BENCHMARK
+
+    def _tunable_parameter_values(self, params) -> dict:
+        """Pair each tunable parameter with the value this trial used.
+
+        Names and values are resolved from one source, so they cannot drift apart the
+        way a positional ``zip`` of two independently derived sequences can.
+        """
+        resolved = map_param_with_value(np.asarray(params, dtype=float), self.target_field)
+        return {
+            field.name: field.value
+            for field in resolved
+            if field.constant is None and not isclose(field.min, field.max, rel_tol=1e-5)
+        }
+
+    def _log_refinement_exit(
+        self,
+        stage,
+        params,
+        error,
+        *,
+        fallback_role=ProcessRole.BENCHMARK,
+        evaluation=False,
+    ):
+        """Record why refinement stopped before save_result or cleanup remove the logs.
+
+        ``fallback_role`` is the process the caller knows drove this trial: fine-tuning
+        and benchmark-only refinement drive the benchmark, a full candidate evaluation
+        drives the service.  ``evaluation`` means the trial actually ran, so the error may
+        already name the process that failed.
+        """
+        reason = str(error) or type(error).__name__
+        headline = (
+            format_evaluation_failure(self.scheduler, error, fallback_role=fallback_role) if evaluation else reason
+        )
+        logger.error(
+            format_failure_report(
+                headline,
+                stage=stage,
+                params=self._tunable_parameter_values(params),
+                artifacts=(
+                    ("simulator log", getattr(self.scheduler.simulator, "run_log", None)),
+                    ("benchmark log", getattr(self.scheduler.benchmark, "run_log", None)),
+                ),
+                reason=reason,
+            )
+        )
+
     def _run_and_record_fine_tune_params(
         self,
         params,
@@ -395,27 +455,40 @@ class PSOOptimizer(PerformanceTuner):
         run_method=None,
         stop_service=True,
         force_run=False,
+        fallback_role=None,
     ):
         params_recorded = self.params_in_records(params, record_params)
         if params_recorded and not force_run:
             return None, None, False
         if run_method is None:
             run_method = self.scheduler.run
+        if fallback_role is None:
+            fallback_role = self._driven_role(run_method)
         try:
             result = run_method(params, self.target_field)
             if self.scheduler.last_outcome and self.scheduler.last_outcome.status == RunStatus.FAILED:
-                logger.error(
-                    "Runtime exception. error: {}, please check.",
-                    format_evaluation_failure(self.scheduler, self.scheduler.error_info),
+                self._log_refinement_exit(
+                    "fine-tune benchmark",
+                    params,
+                    self.scheduler.error_info,
+                    fallback_role=fallback_role,
+                    evaluation=True,
                 )
                 fitness = inf
                 self.scheduler.save_result(fitness=fitness, stop_service=stop_service)
                 return None, None, False
+            if getattr(result, "early_exit", False) is True:
+                self.scheduler.save_result(fitness=inf, stop_service=False)
+                logger.info("FineTune benchmark early exit; end current candidate chain")
+                return None, None, False
             fitness = self.minimum_algorithm(result)
         except Exception as e:
-            logger.error(
-                "Runtime exception. error: {}, please check.",
-                format_evaluation_failure(self.scheduler, e),
+            self._log_refinement_exit(
+                "fine-tune benchmark",
+                params,
+                e,
+                fallback_role=fallback_role,
+                evaluation=True,
             )
             fitness = inf
             self.scheduler.save_result(fitness=fitness, stop_service=stop_service)
@@ -442,7 +515,7 @@ class PSOOptimizer(PerformanceTuner):
                 try:
                     simulate_run_info = self.fine_tune.fine_tune_with_concurrency_and_request_rate(params, result)
                 except ValueError as e:
-                    logger.error("Failed in fine-tuning parameter. error: {}", e)
+                    self._log_refinement_exit("fine-tune parameter", params, e)
                     break
                 except StopFineTune:
                     break
@@ -473,7 +546,7 @@ class PSOOptimizer(PerformanceTuner):
             try:
                 probe_run_info = self.fine_tune.prepare_pd_disaggregation_probe(params)
             except ValueError as e:
-                logger.error("Failed in PD disaggregation probe setup. error: {}", e)
+                self._log_refinement_exit("PD disaggregation probe setup", params, e)
                 return
             probe_params = field_to_param(probe_run_info)
             probe_run_method = self.scheduler.run
@@ -481,21 +554,22 @@ class PSOOptimizer(PerformanceTuner):
                 probe_run_method = self._run_benchmark_only_without_service_monitor
             elif self._should_keep_service_for_fine_tune():
                 probe_run_method = self.scheduler.run_benchmark_only
-            probe_result, _, was_recorded = self._run_and_record_fine_tune_params(
-                probe_params,
-                record_fitness,
-                record_params,
-                record_res,
-                run_method=probe_run_method,
-                stop_service=False,
-                force_run=True,
-            )
+            with self.scheduler.disable_early_exit():
+                probe_result, _, was_recorded = self._run_and_record_fine_tune_params(
+                    probe_params,
+                    record_fitness,
+                    record_params,
+                    record_res,
+                    run_method=probe_run_method,
+                    stop_service=False,
+                    force_run=True,
+                )
             if not was_recorded:
                 return
             try:
                 fixed_request_rate = self.fine_tune.init_pd_disaggregation_request_rate(probe_result)
             except ValueError as e:
-                logger.error("Failed in PD disaggregation request rate setup. error: {}", e)
+                self._log_refinement_exit("PD disaggregation request rate setup", probe_params, e)
                 return
             logger.info("PD disaggregation fixed request rate: {}", fixed_request_rate)
 
@@ -505,10 +579,7 @@ class PSOOptimizer(PerformanceTuner):
                 try:
                     simulate_run_info = self.fine_tune.fine_tune_pd_disaggregation(params, result)
                 except ValueError as e:
-                    logger.error(
-                        "Failed in PD disaggregation fine-tuning parameter. error: {}",
-                        e,
-                    )
+                    self._log_refinement_exit("PD disaggregation fine-tune parameter", params, e)
                     break
                 except StopFineTune as e:
                     logger.info("PD disaggregation fine-tuning stopped: {}", e)
@@ -566,21 +637,28 @@ class PSOOptimizer(PerformanceTuner):
                 if self.manage_simulator_lifecycle
                 else self._run_complete_reused_simulator_evaluation
             )
+            refine_process_role = self._driven_role(run_method)
             try:
                 _res = run_method(params)
                 if self.scheduler.last_outcome and self.scheduler.last_outcome.status == RunStatus.FAILED:
-                    logger.error(
-                        "Runtime exception. error: {}, please check.",
-                        format_evaluation_failure(self.scheduler, self.scheduler.error_info),
+                    self._log_refinement_exit(
+                        "refine candidate evaluation",
+                        params,
+                        self.scheduler.error_info,
+                        fallback_role=refine_process_role,
+                        evaluation=True,
                     )
                     _fitness = inf
                     self.scheduler.save_result(fitness=_fitness, stop_service=self.manage_simulator_lifecycle)
                     continue
                 _fitness = self.minimum_algorithm(_res)
             except Exception as e:
-                logger.error(
-                    "Runtime exception. error: {}, please check.",
-                    format_evaluation_failure(self.scheduler, e),
+                self._log_refinement_exit(
+                    "refine candidate evaluation",
+                    params,
+                    e,
+                    fallback_role=refine_process_role,
+                    evaluation=True,
                 )
                 _fitness = inf
                 self.scheduler.save_result(fitness=_fitness, stop_service=self.manage_simulator_lifecycle)
@@ -867,9 +945,10 @@ class PSOOptimizer(PerformanceTuner):
             if self.manage_simulator_lifecycle:
                 result = self._run_complete_evaluation(self.default_run_param, baseline_target_field)
             else:
-                result = self.scheduler.run_benchmark_only(
-                    self.default_run_param, baseline_target_field, monitor_service=False
-                )
+                with self.scheduler.disable_early_exit():
+                    result = self.scheduler.run_benchmark_only(
+                        self.default_run_param, baseline_target_field, monitor_service=False
+                    )
             measured_fields = getattr(self.scheduler, "simulate_run_info", None)
             if not isinstance(measured_fields, (list, tuple)) or not measured_fields:
                 measured_fields = map_param_with_value(self.default_run_param, baseline_target_field)
@@ -1054,6 +1133,22 @@ def enable_simulate(scheduler):
             yield flag
     else:
         yield False
+
+
+def _agent_stop_exit_code(status: str) -> int:
+    """Map an agent stop status to the CLI exit code.
+
+    0: completed / converged / stopped_no_next_candidate (normal stop).
+    3: incomplete — executed rounds succeeded but coverage gates are unmet;
+       the per-round skill workflow continues with the next candidate on this
+       code (see optix-assistant execution-validation.md).
+    1: failed — the executed round itself had no successful trials.
+    """
+    if status == "incomplete":
+        return 3
+    if status == "failed":
+        return 1
+    return 0
 
 
 def _run_optimizer(run_id: str | None = None) -> None:
@@ -1334,7 +1429,10 @@ def _run_optimizer(run_id: str | None = None) -> None:
         if settings.optimizer_strategy == "agent":
             from ..optimizer.agentic import AgentOptimizer
 
-            AgentOptimizer(pso=pso, agent_config=settings.agent_optimizer).run()
+            status = AgentOptimizer(pso=pso, agent_config=settings.agent_optimizer).run()
+            exit_code = _agent_stop_exit_code(status)
+            if exit_code:
+                raise SystemExit(exit_code)
         else:
             with logger.contextualize(stage=LogStage.SEARCH.value):
                 pso.run_plugin()
@@ -1344,7 +1442,7 @@ def _run_optimizer(run_id: str | None = None) -> None:
 
 def _main() -> None:
     run_id = uuid4().hex[:8]
-    with logger.contextualize(run_id=run_id, stage=LogStage.INIT.value, engine="-"):
+    with logger.contextualize(stage=LogStage.INIT.value, engine="-"):
         try:
             _run_optimizer(run_id)
         except OptimizerError as exc:

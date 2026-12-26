@@ -22,6 +22,7 @@
 """
 
 import json
+import os
 from math import isfinite
 from pathlib import Path
 
@@ -61,16 +62,16 @@ class AgentOptimizer:
     def _convergence_rounds(self) -> int:
         return max(self.config.convergence_rounds, 1)
 
-    def run(self) -> None:
+    def run(self) -> str:
         if getattr(self.pso.scheduler, "engine", None) == "vllm_pd":
             from .pd import controller_session
 
             with controller_session(self.run_dir):
-                self._run()
+                return self._run()
         else:
-            self._run()
+            return self._run()
 
-    def _run(self) -> None:
+    def _run(self) -> str:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         completed_rounds, global_best_fitness = self._scan_completed_rounds()
         context = self._load_multihost_context()
@@ -97,7 +98,7 @@ class AgentOptimizer:
             context = self._load_search_space_context()
         self._ensure_baseline()
         if getattr(self.pso.scheduler, "pd_trial_purpose", None) == "bootstrap":
-            return
+            return "completed"
         if getattr(self.pso.scheduler, "engine", None) == "vllm_pd" and (self.run_dir / "pd_workflow.json").exists():
             from .pd_state import freeze_instance_specs
 
@@ -116,7 +117,7 @@ class AgentOptimizer:
             self.pso.scheduler.pd_trial_purpose = (
                 context.get("deployment", {}).get("round_manifest", {}).get("purpose", "search")
             )
-        self._run_rounds(completed_rounds, global_best_fitness, fixed_target, context)
+        return self._run_rounds(completed_rounds, global_best_fitness, fixed_target, context)
 
     def _load_multihost_context(self) -> dict | None:
         """Validate cluster context before baseline startup when required."""
@@ -260,6 +261,7 @@ class AgentOptimizer:
                                 if getattr(self.pso.scheduler, "engine", None) == "vllm_pd"
                                 else {}
                             ),
+                            "parameters": {field.name: field.value for field in self.pso.scheduler.simulate_run_info},
                             "performance": {
                                 "generate_speed": getattr(perf, "generate_speed", None),
                                 "time_to_first_token": getattr(perf, "time_to_first_token", None),
@@ -276,6 +278,74 @@ class AgentOptimizer:
                 logger.warning("Failed to write baseline checkpoint {}: {}", baseline_path, exc)
                 if pd:
                     raise
+        self._write_baseline_results_round0()
+
+    def _write_baseline_results_round0(self) -> None:
+        """Mirror the baseline into results.round-0.json for statistics/coverage tools."""
+        if getattr(self.pso, "default_res", None) is None:
+            return
+        results_path = self.run_dir / "results.round-0.json"
+        perf = self.pso.default_res
+        fields = getattr(self.pso.scheduler, "simulate_run_info", []) or []
+        params = {field.name: field.value for field in fields}
+        snapshot_params: dict = {}
+        if not params:
+            # Checkpoint-resumed runs may still have no plugin fields. Fall back to
+            # the authoritative snapshot stored in baseline.json, including legacy
+            # PD checkpoints that only saved pd_parameters.
+            try:
+                saved = json.loads((self.run_dir / "baseline.json").read_text(encoding="utf-8"))
+                snapshot_params = dict(saved.get("pd_parameters") or saved.get("parameters") or {})
+                params = snapshot_params
+            except Exception as exc:
+                logger.warning("Failed to read baseline parameter snapshot: {}", exc)
+        payload = json.dumps(
+            {
+                "round": 0,
+                "trials": [
+                    {
+                        "candidate_id": "baseline",
+                        "params": params,
+                        "fitness": getattr(self.pso, "default_fitness", float("inf")),
+                        "error": None,
+                        "performance": {
+                            "generate_speed": getattr(perf, "generate_speed", None),
+                            "time_to_first_token": getattr(perf, "time_to_first_token", None),
+                            "time_per_output_token": getattr(perf, "time_per_output_token", None),
+                            "success_rate": getattr(perf, "success_rate", None),
+                            "throughput": getattr(perf, "throughput", None),
+                        },
+                        "metadata": {
+                            "round_id": 0,
+                            "trial_type": "optimization",
+                            "source": "engine-baseline",
+                        },
+                    }
+                ],
+            },
+            indent=2,
+        )
+
+        if results_path.exists():
+            if not snapshot_params:
+                return
+            try:
+                existing = json.loads(results_path.read_text(encoding="utf-8"))
+                trial = (existing.get("trials") or [{}])[0]
+                if not isinstance(trial, dict) or trial.get("params"):
+                    return
+            except Exception as exc:
+                logger.warning("Failed to inspect baseline mirror {}: {}", results_path, exc)
+                return
+
+        tmp_path = results_path.with_name(results_path.name + ".tmp")
+        try:
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, results_path)
+            logger.info("Baseline mirrored into results.round-0.json for statistics/coverage tools")
+        except Exception as exc:
+            logger.warning("Failed to mirror baseline into results.round-0.json: {}", exc)
+            tmp_path.unlink(missing_ok=True)
 
     def _validate_pd_baseline(self, saved):
         performance = saved.get("performance", {})
@@ -359,8 +429,12 @@ class AgentOptimizer:
     # ------------------------------------------------------------------ #
     # Multi-round loop with dual-gate convergence
     # ------------------------------------------------------------------ #
-    def _run_rounds(self, completed_rounds, global_best_fitness, fixed_target, context) -> None:
+    def _run_rounds(self, completed_rounds, global_best_fitness, fixed_target, context) -> str:
         no_improvement_streak = 0
+        stop_status = "completed"
+        stop_rounds_done = 0
+        stop_trials_done = 0
+        stop_reasons = []
 
         rounds = range(1, self._max_rounds + 1)
         is_pd = getattr(self.pso.scheduler, "engine", None) == "vllm_pd"
@@ -386,11 +460,25 @@ class AgentOptimizer:
 
                 candidates_path = self.run_dir / f"candidates.round-{round_index}.json"
                 if not candidates_path.exists():
+                    coverage = search_space_coverage(
+                        self.run_dir, min_rounds=self.config.min_rounds, min_trials=self.config.min_trials
+                    )
+                    stop_status = "stopped_no_next_candidate" if coverage["ok"] else "incomplete"
+                    stop_rounds_done = coverage["rounds_done"]
+                    stop_trials_done = coverage["trials_done"]
+                    stop_reasons = coverage["reasons"]
                     logger.warning(
-                        "Candidate file not found: {}. Stopping at round {}/{}.",
+                        "Candidate file not found: {}. Stopping at round {}/{}; status={} "
+                        "(rounds_done={}, min_rounds={}, trials_done={}, min_trials={}, reasons={})",
                         candidates_path,
                         round_index - 1,
                         self._max_rounds,
+                        stop_status,
+                        coverage["rounds_done"],
+                        self.config.min_rounds,
+                        coverage["trials_done"],
+                        self.config.min_trials,
+                        coverage["reasons"],
                     )
                     break
 
@@ -406,17 +494,22 @@ class AgentOptimizer:
                 result = strategy.run(self.pso.scheduler, fixed_target, context)
 
                 round_best = result.best_fitness
+
+                # A round with no successful trials must fail the run on its own:
+                # carrying a non-finite round_best forward would let historical
+                # global_best and coverage mask the current-round failure.
+                if not isfinite(round_best):
+                    logger.error("Agent {} round {} failed: no successful trials", purpose, round_index)
+                    return "failed"
+
                 logger.info("Round {} complete: best_fitness={}", round_index, round_best)
 
                 if is_pd:
                     # A PD controller owns one frozen deployment; the Skill restarts
                     # OptiX with a new configuration for the next candidate.
-                    if not isfinite(round_best):
-                        logger.error("PD Agent {} round {} failed: no successful trials", purpose, round_index)
-                        return
                     if purpose != "search":
                         logger.success("PD Agent {} round {} complete: fitness={}", purpose, round_index, round_best)
-                        return
+                        return "completed"
                     # Include the current round in the final search status.
                     global_best_fitness = min(global_best_fitness, round_best)
                     break
@@ -447,6 +540,7 @@ class AgentOptimizer:
                         min_trials=self.config.min_trials,
                     )
                     if coverage["ok"]:
+                        stop_status = "converged"
                         logger.success(
                             "Convergence detected: no improvement for {} consecutive rounds and "
                             "search-space coverage satisfied (rounds={}, trials={}). Stopping at round {}/{}.",
@@ -463,7 +557,34 @@ class AgentOptimizer:
                         "; ".join(coverage["reasons"]),
                     )
 
-        if global_best_fitness < float("inf"):
-            logger.success("Agent optimization complete: best_fitness={}", global_best_fitness)
+        # 自然跑满轮次但 coverage 未达标同样是"未完成"（检视 202107781 同源意见）：
+        # agent 多轮口径统一用 coverage["ok"]；PD 单轮 rerun 的 completed 语义是
+        # "本轮完成"，不套多轮 coverage 门槛。
+        if not is_pd and stop_status == "completed" and global_best_fitness < float("inf"):
+            coverage = search_space_coverage(
+                self.run_dir, min_rounds=self.config.min_rounds, min_trials=self.config.min_trials
+            )
+            if not coverage["ok"]:
+                stop_status = "incomplete"
+                stop_rounds_done = coverage["rounds_done"]
+                stop_trials_done = coverage["trials_done"]
+                stop_reasons = coverage["reasons"]
+
+        if stop_status == "incomplete":
+            logger.error(
+                "Agent optimization INCOMPLETE: coverage unmet after {} round(s), {} trial(s) "
+                "(status=INCOMPLETE; reasons: {})",
+                stop_rounds_done,
+                stop_trials_done,
+                "; ".join(stop_reasons) or "coverage gates unmet",
+            )
+        elif global_best_fitness < float("inf"):
+            logger.success(
+                "Agent optimization complete (status={}): best_fitness={}",
+                stop_status,
+                global_best_fitness,
+            )
         else:
+            stop_status = "failed"
             logger.error("Agent optimization failed: no successful trials across all rounds")
+        return stop_status

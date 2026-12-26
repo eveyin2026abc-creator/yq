@@ -24,12 +24,14 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
+from math import ceil
 from typing import Any, Callable, Dict, Iterable, List, Optional, TYPE_CHECKING
 
 import torch
 
 from ..device import DeviceProfile, require_linear_quant_mma
 from ..layers.sampler import Sampler
+from ..memory_accounting import ple_ngram_bytes_for_root
 from ..performance_model.analytic import AnalyticPerformanceModel
 from ..performance_model.calibrated_analytic import CalibratedAnalyticPerformanceModel
 from ..performance_model.calibration import ProfileCalibrationDataSource
@@ -108,7 +110,7 @@ def _spec_decode_skips_runner_sampler(model: object, input_kwargs: dict) -> bool
             return DflashWrapper._is_decode_step(input_kwargs)
         if isinstance(node, MtpWrapper):
             # MTP always samples internally (self.sampler = Sampler() in __init__).
-            # Its forward returns [batch, num_mtp_layers+1] token IDs, not logits.
+            # Its forward returns [batch, speculative_token_count + 1] token IDs, not logits.
             return True
         node = getattr(node, "_inner", None)
     return False
@@ -118,6 +120,8 @@ class ModelRunner:
     """
     corresponding to one data-parallel partition ('dp_rank')
     """
+
+    default_runtime_observer: Callable[[Runtime], None] | None = None
 
     def __init__(self, user_input: UserInputConfig, *, defer_compile: bool = False):
         self.user_input = user_input
@@ -260,33 +264,7 @@ class ModelRunner:
         exclusion must multiply by the enclosing wrapper's ``repeat_count``
         instead of counting only the single physical table.
         """
-        parents: dict[int, torch.nn.Module] = {}
-        for module in root.modules():
-            for child in module.children():
-                parents.setdefault(id(child), module)
-        total_bytes = 0
-        seen: set[int] = set()
-        for name, module in root.named_modules():
-            if "ple_embedding" not in name or type(module).__name__ != "Embedding":
-                continue
-            if id(module) in seen:
-                # RegionMarkerWrapper re-presents representative layers; the
-                # physical table is registered once, its represented copies are
-                # covered by the repeat_count multiplier below.
-                continue
-            seen.add(id(module))
-            weight = getattr(module, "weight", None)
-            if weight is None:
-                continue
-            repeat = 1
-            node = parents.get(id(module))
-            while node is not None:
-                ancestor_repeat = getattr(node, "repeat_count", None)
-                if isinstance(ancestor_repeat, int) and ancestor_repeat > repeat:
-                    repeat = ancestor_repeat
-                node = parents.get(id(node))
-            total_bytes += weight.numel() * weight.element_size() * repeat
-        return total_bytes
+        return ple_ngram_bytes_for_root(root)
 
     def enable_static_meta_capture(self) -> bool:
         """Enable the validated static V4 serving path without changing model config.
@@ -342,20 +320,18 @@ class ModelRunner:
         the replay path uses exactly the same analytic/profiling setup as
         ``ModelRunner``'s direct path.
         """
-        require_linear_quant_mma(
-            device_profile,
-            getattr(user_input, "quantize_linear_action", ""),
-            getattr(user_input, "quantize_non_expert_linear_action", ""),
-        )
         # NOTE (issue #700 review): the K3 fused-kernel mode is deliberately
         # NOT written here. The factory only builds estimators. Each runner
         # pins its own mode on the model's latent-MoE instances at build
         # time (see ``ModelRunner.__init__``), so concurrent runners cannot
         # overwrite each other's mode.
-        if any(
-            str(getattr(user_input, name, "")) == "HIF8"
-            for name in ("quantize_linear_action", "quantize_non_expert_linear_action")
-        ):
+        linear_actions = {
+            getattr(user_input, "quantize_linear_action", ""),
+            getattr(user_input, "quantize_non_expert_linear_action", ""),
+            *getattr(user_input, "quantization_overrides", {}).values(),
+        }
+        require_linear_quant_mma(device_profile, *linear_actions)
+        if "HIF8" in linear_actions:
             from ..device import require_hif8_support
 
             require_hif8_support(device_profile)
@@ -388,7 +364,9 @@ class ModelRunner:
                 if profile_path is not None:
                     from ..performance_model.op_efficiency_workbook import load_op_efficiency_profile
 
-                    profile = load_op_efficiency_profile(profile_path, device_profile.name)
+                    profile = load_op_efficiency_profile(
+                        profile_path, device_profile.name, match=user_input.op_efficiency_match
+                    )
                 analytic_model = AnalyticPerformanceModel(
                     device_profile,
                     op_efficiency_profile=profile,
@@ -756,6 +734,8 @@ class ModelRunner:
         graph_weight_tensors: Optional[Iterable[Any]] = None,
         graph_cache_tensors: Optional[Iterable[Any]] = None,
     ) -> ModelRunnerMetrics:
+        if runtime_observer is None:
+            runtime_observer = self.default_runtime_observer
         if graph_provider is None:
             self._ensure_compiled()
         ModelRunner._validate_kv_offload_model(self)
@@ -1051,19 +1031,12 @@ class ModelRunner:
             if exec_time and exec_time > 0
         }
 
-        # PLE n-gram tables are host-resident. The pipeline summary is the
-        # heaviest stage, which need not be the stage holding the PLE bytes,
-        # so the exclusion is applied per stage first: each breakdown entry
-        # drops only the PLE bytes its own stage hosts, and the summary
-        # peak/weight are then re-derived from the adjusted entries instead
-        # of mixing one stage's peak with another stage's PLE.
-        stage_ple_bytes = getattr(self, "_ple_ngram_stage_bytes", {})
+        # PLE n-gram tables are host-resident and are already excluded from each
+        # stage's weight/peak when the stage runs (see
+        # ``pipeline_parallel._stage_device_weight_bytes``), so the breakdown
+        # entries are consumed as-is: the summary is simply the heaviest stage
+        # after that per-stage exclusion.
         stage_memory_breakdown = [dict(entry) for entry in pipeline_result.stage_memory_breakdown]
-        for entry in stage_memory_breakdown:
-            ple = stage_ple_bytes.get(entry.get("stage_id"), 0)
-            if ple:
-                entry["weight_bytes"] = max(int(entry.get("weight_bytes", 0)) - ple, 0)
-                entry["peak_bytes"] = max(int(entry.get("peak_bytes", 0)) - ple, 0)
         if stage_memory_breakdown:
             summary_entry = max(stage_memory_breakdown, key=lambda entry: entry.get("peak_bytes", 0))
             peak_memory_usage_gb = summary_entry.get("peak_bytes", 0) / 1024**3
@@ -1164,7 +1137,8 @@ class ModelRunner:
         return get_inputs_num_bytes(self.model, requests, self.user_input.block_size)
 
     def get_kv_cache_num_bytes(self, num_tokens: int) -> int:
-        return get_kv_cache_info(self.model, 1, 1) * num_tokens
+        _, bytes_per_token = get_kv_cache_info(self.model, 1, self.user_input.block_size)
+        return ceil(bytes_per_token * num_tokens)
 
     def _aggregate_runtime_events(self, event_list, perf_model_name: Optional[str] = None) -> List[Dict]:
         aggregated: Dict[str, Dict[str, float]] = {}

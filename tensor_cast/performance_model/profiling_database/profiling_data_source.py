@@ -2360,6 +2360,20 @@ class ProfilingDataSource(DataSourcePerformanceModel):
         self.ep_size = parallel_config.expert_parallel_size if parallel_config else None
         self.tp_size = parallel_config.tensor_parallel_size if parallel_config else None
         self._op_mapping = self._load_op_mapping()
+        database_device = self._op_mapping.get("device")
+        if device_profile is not None:
+            if not database_device:
+                print(
+                    f"[WARNING] Profiling database in {self.data_dir / 'op_mapping.yaml'} does not declare a device. "
+                    f"Loading without verifying that it matches target device {device_profile.name!r}.",
+                    file=sys.stderr,
+                )
+            elif database_device != device_profile.name:
+                raise ValueError(
+                    f"Profiling database device {database_device!r} in {self.data_dir / 'op_mapping.yaml'} "
+                    f"does not match target device {device_profile.name!r}. "
+                    "Use a profiling database collected on the target device, or select the analytic performance model."
+                )
         self._backend_projector = CANNBackendProjector(
             self._op_mapping,
             tensor_parallel_size=self.tp_size,
@@ -2940,6 +2954,15 @@ class ProfilingDataSource(DataSourcePerformanceModel):
         # even if an old mapping accidentally points at an INT8/FP8 kernel.
         if is_hif8_op_from_info(op_invoke_info):
             self.last_miss_reason = "hif8_requires_verified_profile"
+            return None
+        if (
+            op_invoke_info.func == torch.ops.tensor_cast.attention_quant.default
+            and get_named_args(op_invoke_info, min_args=15).get("value_scale") is not None
+        ) or (
+            op_invoke_info.func == torch.ops.tensor_cast.reshape_and_cache.default
+            and get_named_args(op_invoke_info, min_args=4).get("key_scale") is not None
+        ):
+            self.last_miss_reason = "mxfp_requires_verified_profile"
             return None
         mappings = self._op_mapping.get("operator_mappings", {})
         mapping = mappings.get(func_str)
