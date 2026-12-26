@@ -201,7 +201,7 @@ class LatencyReport:
     average_tokens_per_step: Optional[float] = None
 
     def network_transitions(self) -> list[BoundTransition]:
-        return bound_transitions(self.points, lambda point: point.bound)
+        return bound_transitions([p for p in self.points if not p.oom], lambda point: point.bound)
 
     def top_operators(self) -> list[str]:
         unify_matmul_curves(self.points)
@@ -542,6 +542,9 @@ def canonical_input_shapes(input_shapes: str, batch_size: int, op_name: str = ""
         return input_shapes
     if "attention" in op_name:
         _canonicalize_attention_pieces(pieces, batch_size)
+    elif op_name in ("aten.addmm", "aten.addmm.default"):
+        # AddMM takes bias, activation, weight in that order.
+        _canonicalize_matmul_pieces(pieces[1:2], batch_size)
     elif _is_matmul(op_name):
         _canonicalize_matmul_pieces(pieces, batch_size)
     else:
@@ -590,6 +593,7 @@ def aggregate_operators(
 
 
 def describe_bounds(points: Sequence[SweepPoint], bound_of, subject: str) -> str:
+    points = [p for p in points if not p.oom]
     if not points:
         return f"{subject}没有采样点。"
     first = bound_of(points[0])

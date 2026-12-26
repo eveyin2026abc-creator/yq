@@ -109,6 +109,8 @@ def test_matmul_and_grouped_curves_follow_weight_across_batches():
         batch = point.batch_size
         mm = canonical_input_shapes(f"[{batch}, 4], [4, 8]", batch, "aten.mm")
         assert mm == "[B, 4], [4, 8]"
+        addmm = canonical_input_shapes(f"[8], [{batch}, 8], [8, 8]", batch, "aten.addmm.default")
+        assert addmm == "[8], [B, 8], [8, 8]"
         shapes = f"{batch}x[{batch}, 4], {batch}x[4, 8]"
         point.operators = (
             OperatorSample("aten.mm", 0.001, 1, BoundShare(), f"[{batch}, 4], [4, 8]", "aten.mm"),
@@ -214,3 +216,19 @@ def test_aggregate_runtime_shapes_and_components():
     assert first.share == BoundShare.from_mapping({MEMORY_BOUND: 0.004})
     assert second.input_shapes == "2x[tokens, 4]"
     assert second.calls == 1
+
+
+def test_network_summary_skips_oom_without_dropping_samples():
+    from cli.inference.reports.latency import report_payload
+
+    report = _report()
+    failed = _point(8, 0, 0)
+    failed.oom = True
+    report.points = [_point(4, 1, 0), failed, _point(16, 1, 0)]
+    data = report_payload(report)
+    assert data["points"][1]["oom"]
+    assert data["transitions"] == []
+    report.points = [failed, report.points[-1]]
+    assert report_payload(report)["network_summary"] == data["network_summary"]
+    report.points = [failed]
+    assert report_payload(report)["transitions"] == []
