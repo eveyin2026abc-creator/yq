@@ -618,6 +618,40 @@ class MultiDeviceComparisonRows:
     pd_ratio: list[dict] = field(default_factory=list)
     disagg_prefill: list[dict] = field(default_factory=list)
     disagg_decode: list[dict] = field(default_factory=list)
+    scatter: list[dict] = field(default_factory=list)
+
+
+def _scatter_rows(results, args, device):
+    """Reuse the terminal plot's memory filter without applying additional SLO cutoffs."""
+    for result in results:
+        frame = result.get_summary_df()
+        if frame is None or frame.empty:
+            continue
+        phase = "mixed"
+        if args.enable_optimize_prefill_decode_ratio:
+            frame = _pd_tps_curve_df(frame)
+            phase = "ratio"
+        elif args.disagg:
+            config = result.data_config
+            if (config.ttft_limits is None) == (config.tpot_limits is None):
+                continue
+            phase = "prefill" if config.ttft_limits is not None else "decode"
+        latency = "ttft" if phase == "prefill" else "tpot"
+        frame = _prepare_latency_curve_df(frame, latency_col=latency, missing_message="Missing scatter data")
+        for row in frame.to_dict("records"):
+            x, y, ms = map(float, (row["concurrency"], row["token/s"], row[latency]))
+            if not all(map(math.isfinite, (x, y, ms))):
+                continue
+            yield {
+                "device": device,
+                "phase": phase,
+                "strategy": str(row["parallel"]),
+                "batch": x,
+                "throughput": y,
+                "latency": ms,
+            }
+        if phase == "ratio":
+            break
 
 
 def _first_non_empty_summary_df(results: list):
@@ -716,6 +750,9 @@ def run_multi_device_loop(
                 res.report_final_result(run_args, silent=False)
                 if multi_hw:
                     _collect_cross_hardware_row(rows, res, profile_name, run_args)
+
+            if getattr(args, "html_file", None):
+                rows.scatter.extend(_scatter_rows(results, run_args, profile_name))
 
             if plot_curves_allowed:
                 _plot_single_device_optimizer_curves(
