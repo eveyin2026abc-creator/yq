@@ -62,6 +62,68 @@ def _report() -> LatencyReport:
     )
 
 
+def test_network_chart_keeps_oom_points_and_single_boundary():
+    from cli.inference.reports.latency import _latency_chart
+
+    chart = _latency_chart(
+        "A<B",
+        [1, 2, 4],
+        [1.2, 2.5, 4.7],
+        [MEMORY_BOUND] * 3,
+        width=960,
+        height=400,
+        oom=[False, True, True],
+        available_gb=[2.0, -0.5, -1.0],
+    )
+    assert chart.count("oom-point") == 2
+    assert chart.count("first-oom-label") == chart.count("oom-boundary") == 1
+    assert "可用显存 -0.50 GB" in chart
+    assert "A&lt;B" in chart
+    assert "oom-boundary" not in _latency_chart("单点", [1], [0], [MEMORY_BOUND], width=960, height=400)
+    assert "没有数据" in _latency_chart("空", [], [], [], width=960, height=400)
+
+
+def test_network_table_tracks_only_valid_bound_changes():
+    from cli.inference.reports.latency import _legend, _network_table
+
+    report = _report()
+    failed = _point(2, 0, 0)
+    failed.oom = True
+    failed.memory_available_gb = -1.25
+    report.points[1:1] = [failed, _point(4, 1, 0)]
+    table = _network_table(report)
+    assert table.count("切换") == 1
+    assert "OOM" in table and "-1.25" in table
+    assert "访存" in _legend()
+
+
+def test_operator_chart_retains_singletons_and_escapes_names():
+    from cli.inference.reports.latency import _top_latency_table, _top_trend_chart
+
+    report = _report()
+    sample = _sample("aten.mm.default [B, <8>]", 0.003, 0.003, 0)
+    report.points[0].operators += (sample,)
+    chart = _top_trend_chart(report)
+    table = _top_latency_table(report)
+    assert chart.count("class='op-series'") == table.count("class='op-row'") == 3
+    assert chart.count("class='dot'") == 5
+    for fragment in (chart, table):
+        assert "&lt;8&gt;" in fragment and "<8>" not in fragment
+        assert "shape 1" in fragment and "shape 2" in fragment
+    assert "120.0%" in table
+    report.points = []
+    assert "没有算子数据" in _top_trend_chart(report)
+
+
+def test_frontier_is_self_contained():
+    from cli.inference.reports.frontier import FRONTIER_PANEL, FRONTIER_SCRIPT, FRONTIER_STYLE
+
+    assert 'id="pf-plot"' in FRONTIER_PANEL
+    assert "#frontier" in FRONTIER_STYLE
+    assert 'getElementById("report-data")' in FRONTIER_SCRIPT
+    assert "https://" not in FRONTIER_PANEL + FRONTIER_STYLE + FRONTIER_SCRIPT
+
+
 def test_report_round_trip_preserves_overlapping_components_and_top_k():
     import json
 
