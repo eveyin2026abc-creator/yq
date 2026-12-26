@@ -258,14 +258,14 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
 
 _CHART_STYLE = """
 *{box-sizing:border-box}
-body{margin:0;background:#f4f5f7;color:#1f2430;font:14px/1.5 ui-sans-serif,system-ui,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif}
-h1{margin:0;font-size:22px;overflow-wrap:anywhere}
+body{margin:0;background:#f4f5f7;color:#1f2430;font:14px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+h1{margin:0;font-size:clamp(17px,1.6vw,20px);font-weight:600;line-height:1.35;overflow-wrap:anywhere}
 .meta{color:#6b7280;margin:5px 0 0}
 .toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px}
-button{cursor:pointer;border:1px solid #d5dae3;background:#fff;border-radius:7px;padding:6px 10px;white-space:nowrap;font:13px/1.3 ui-sans-serif,system-ui,sans-serif}
+button{cursor:pointer;border:1px solid #d5dae3;background:#fff;border-radius:7px;padding:6px 10px;white-space:nowrap;font:inherit;font-size:13px}
 .command-block,.base-commands{margin-bottom:12px;padding:10px;border:1px solid #e1e5eb;border-radius:10px;background:#f8f9fb}
-.command-block>div{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.command-block pre,.base-commands pre{margin:7px 0 0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:#374151;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.command-block{position:relative}
+.command-block pre,.base-commands pre{margin:7px 0 0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:12px;line-height:1.55;color:#233950;tab-size:2}
 .base-commands summary{cursor:pointer;font-weight:650}
 .base-commands h4{margin:10px 0 0}
 .base-commands p{color:#6b7280;font-size:12px}
@@ -353,8 +353,9 @@ header{margin-bottom:20px}
 .table-mode .metric-tab{pointer-events:none}
 .command-block,.base-commands{margin:12px 0;padding:14px 16px;background:white;border-radius:10px}
 .command-block summary,.base-commands summary{cursor:pointer;font-weight:600}
-.command-block button{float:right;margin:10px}
-.command-block pre{clear:both}
+.command-block button{position:absolute;right:14px;top:10px}
+.command-block summary{padding-right:96px;line-height:26px}
+.command-block pre{margin-top:10px;padding:12px;background:#f7f9fb;border-radius:8px}
 .toolbar{flex-wrap:wrap}
 #controls label{white-space:nowrap}
 #controls select{max-width:100%}
@@ -596,7 +597,7 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
     command = ""
     if report.command.strip():
         command = (
-            "<details class='command-block'><summary>生成命令</summary>"
+            "<details class='command-block' open><summary>生成命令</summary>"
             "<button type='button' id='copy-command'>复制命令</button>"
             f"<pre id='command-text'>{html.escape(report.command.strip())}</pre></details>"
         )
@@ -613,6 +614,7 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
 <header class='toolbar'><div><h1>{model} · 多切分策略性能对比</h1>
 <p class='meta'>{html.escape(report.device)} · 输入 {report.input_length:,} Token · {len(report.strategies)} 种策略 · {len(report.batch_sizes)} 个 Batch</p>
 </div><button id='download' data-name='{html.escape(download_name, quote=True)}'>下载 HTML</button></header>
+{command}
 <section class='card'>
 <div class='toolbar'><b id='table-title' hidden>各策略时延对比</b><div id='phases' class='metric-tabs'>{tabs}</div>
 <div class='metric-tabs'><button id='as-chart' class='on'>图表</button><button id='as-table'>表格</button></div></div>
@@ -633,6 +635,6 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
 <div id='table-view'></div></div>{_strategy_filters(report)}</div>
 <div id='below'><div id='matrix'>{_table(report)}</div></div>
 </section>
-{command}{_base_text_generate_commands(report)}
+{_base_text_generate_commands(report)}
 </main><script type='application/json' id='report-data'>{payload}</script>
 <script>{_CHART_SCRIPT}</script></body></html>"""

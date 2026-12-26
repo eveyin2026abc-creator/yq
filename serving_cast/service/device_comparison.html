@@ -6,9 +6,9 @@
 <style>
 *{box-sizing:border-box}
 :root{--ink:#172d44;--dim:#586d82;--line:#dde5eb;--teal:#066e71;--bg:#f3f6f9}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:1530px;margin:auto;padding:28px 3% 60px}
-h1,h2,h3,p{margin:0} h1{font-size:clamp(20px,2vw,28px);letter-spacing:-.5px}h2{font-size:17px}h3{font-size:13px}
+h1,h2,h3,p{margin:0} h1{font-size:clamp(17px,1.6vw,20px);font-weight:600;line-height:1.35;overflow-wrap:anywhere}h2{font-size:17px}h3{font-size:13px}
 header,.bar,.tabs,.actions,.legend,.options,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 header,.bar{justify-content:space-between}
 header{margin-bottom:18px}p,small,#count{color:var(--dim);font-size:13px}
@@ -19,7 +19,7 @@ button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--i
 button:disabled{opacity:.45;cursor:default}
 button:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid #108ea0;outline-offset:2px}
 article,details{background:white;border:1px solid var(--line);border-radius:14px;margin-top:14px;overflow:hidden}
-details{padding:12px 18px}summary{font-size:13px;font-weight:600}pre{padding:14px;background:#f5f8fa;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 monospace;border-radius:9px}
+details{padding:12px 18px}summary{font-size:14px;font-weight:600}pre{margin:10px 0 0;padding:12px;background:#f7f9fb;white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:12px;line-height:1.55;color:#233950;tab-size:2;border-radius:9px}
 .connect{cursor:pointer;font-size:13px;white-space:nowrap}
 .connect input{accent-color:var(--teal);vertical-align:middle}
 .head{padding:16px 20px;border-bottom:1px solid var(--line)}
@@ -51,7 +51,7 @@ tbody tr{cursor:pointer}tbody tr:hover,tr.selected{background:#eff8fa}
 <main>
 <header><div><h1 id="title"></h1><p id="meta"></p></div>
 <div class="actions"><button id="copy">复制命令</button><button id="save">下载 HTML</button></div></header>
-<details id="commands"><summary>生成命令</summary><pre id="cmd"></pre></details>
+<details id="commands" open><summary>生成命令</summary><pre id="cmd"></pre></details>
 <article>
 <div class="head bar"><div id="phases" class="tabs"></div><div class="tabs"><div class="tabs" id="modes"></div>
 <label class="connect" hidden><input type="checkbox" id="connect" checked> 显示连线</label></div></div>

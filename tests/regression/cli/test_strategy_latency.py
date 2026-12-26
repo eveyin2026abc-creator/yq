@@ -244,6 +244,8 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
     assert payload["batch_scope"] == "global"
     assert payload["points"][0]["ttft_ms"] == 1.0
     assert "id='copy-command'" in page
+    assert "<details class='command-block' open>" in page
+    assert page.index("id='command-text'") < page.index("id='phases'")
     assert "--strategy tp=1" in page
     assert payload["command"].startswith("msmodeling inference text-generate")
     assert "text-generate" in page
