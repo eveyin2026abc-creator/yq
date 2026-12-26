@@ -97,6 +97,24 @@ def test_network_table_tracks_only_valid_bound_changes():
     assert "访存" in _legend()
 
 
+def test_network_table_uses_the_same_breakdown_as_dominant_bound():
+    from cli.inference.reports.latency import _network_table
+
+    report = _report()
+    current, legacy = report.points
+    current.classified = BoundShare(communication_s=0.020)
+    current.components = BoundShare(memory_s=0.003, mma_s=0.005, gp_s=0.002)
+    legacy.classified = BoundShare(memory_s=0.009, communication_s=0.001)
+    legacy.components = BoundShare()
+
+    table = _network_table(report)
+    assert current.bound == COMPUTE_BOUND_MMA
+    assert "<td>30.0%</td><td>0.0%</td><td>50.0%</td><td>20.0%</td>" in table
+    assert legacy.bound == MEMORY_BOUND
+    assert "<td>90.0%</td><td>10.0%</td><td>0.0%</td><td>0.0%</td>" in table
+    assert table.count("切换") == 1
+
+
 def test_operator_chart_retains_singletons_and_escapes_names():
     from cli.inference.reports.latency import _top_latency_table, _top_trend_chart
 

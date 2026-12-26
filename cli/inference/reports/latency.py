@@ -170,12 +170,13 @@ class SweepPoint:
     oom: bool = False
 
     @property
+    def bound_breakdown(self) -> BoundShare:
+        """Prefer runtime component times, falling back to classified buckets for older reports."""
+        return self.components if self.components.total_s() > 0 else self.classified
+
+    @property
     def bound(self) -> str:
-        # Raw component sums support compute_time_s > memory_access_time_s.
-        # Classified OpBound buckets are a different grouping and stay on the mix chart.
-        if self.components.total_s() > 0:
-            return self.components.dominant()
-        return self.classified.dominant()
+        return self.bound_breakdown.dominant()
 
 
 @dataclass(frozen=True)
@@ -1091,7 +1092,7 @@ def _network_table(report: LatencyReport) -> str:
     rows = []
     transitions = {change.batch_size for change in report.network_transitions()}
     for point in report.points:
-        percents = point.classified.percent()
+        percents = point.bound_breakdown.percent()
         changed = "切换" if not point.oom and point.batch_size in transitions else ""
         latency_cell = "—" if point.latency_s is None else f"{point.latency_s * 1e3:.4f}"
         bound_text = BOUND_LABELS.get(point.bound, point.bound)
