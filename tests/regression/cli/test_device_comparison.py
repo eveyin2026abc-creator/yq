@@ -8,7 +8,7 @@ import pytest
 
 from serving_cast.service.device_comparison import render_comparison
 from serving_cast.service.optimizer_curve_plots import _scatter_rows
-from tools.latency_trend import cli
+from cli.inference import latency_trend as cli
 from tools.latency_trend.sweep import StrategyLatencyPoint, StrategyLatencyReport
 
 

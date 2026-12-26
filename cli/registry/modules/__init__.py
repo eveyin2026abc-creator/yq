@@ -21,6 +21,7 @@ that defines all CLI parameters for that module.
 """
 
 from cli.registry.modules.image_generate import SPEC as IMAGE_GENERATE_SPEC
+from cli.registry.modules.latency_trend import SPEC as LATENCY_TREND_SPEC
 from cli.registry.modules.memory_estimate import SPEC as MEMORY_ESTIMATE_SPEC
 from cli.registry.modules.template_graph import BUILD_SPEC, CAPTURE_SPEC, GENERATE_SPEC
 from cli.registry.modules.text_generate import SPEC as TEXT_GENERATE_SPEC
@@ -33,6 +34,7 @@ MODULE_SPECS = {
     "template_build": BUILD_SPEC,
     "template_generate": GENERATE_SPEC,
     "text_generate": TEXT_GENERATE_SPEC,
+    "latency_trend": LATENCY_TREND_SPEC,
     "throughput_optimizer": THROUGHPUT_OPTIMIZER_SPEC,
     "video_generate": VIDEO_GENERATE_SPEC,
     "image_generate": IMAGE_GENERATE_SPEC,

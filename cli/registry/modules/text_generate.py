@@ -26,7 +26,27 @@ from cli.registry.datatypes import ModuleSpec, Param, ValidatorRef
 
 # ── text_generate-specific parameters ─────────────────────────────
 
+
 # LLM Options (6 params)
+def separate_batch_model(argv: list[str]) -> list[str]:
+    """Keep a trailing positional MODEL out of the variable-length integer argument."""
+    if "--num-queries" not in argv or not argv[0].startswith("-"):
+        return argv
+    if any(token.split("=", 1)[0] in {"--model-id", "--model_id", "--model-path"} for token in argv):
+        return argv
+    start = argv.index("--num-queries") + 1
+    end = start
+    while end < len(argv) and not argv[end].startswith("-"):
+        end += 1
+    if end - start >= 2:
+        try:
+            int(argv[end - 1])
+        except ValueError:
+            # A second positional model or malformed earlier batch still fails normal validation.
+            return [argv[end - 1], *argv[: end - 1], *argv[end:]]
+    return argv
+
+
 NUM_QUERIES = Param(
     name="num-queries",
     data_type="integer[]",

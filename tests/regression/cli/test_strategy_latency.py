@@ -18,7 +18,7 @@ def test_text_generate_routes_strategy_options_to_comparison(monkeypatch) -> Non
         captured["command_name"] = command_name
         return 7
 
-    monkeypatch.setattr("tools.latency_trend.cli.main", fake_main)
+    monkeypatch.setattr("cli.inference.latency_trend.main", fake_main)
     monkeypatch.setattr(sys, "argv", ["msmodeling", "MODEL", "--strategy", "tp-size=2"])
     assert text_generate.main() == 7
     assert captured == {
@@ -28,11 +28,21 @@ def test_text_generate_routes_strategy_options_to_comparison(monkeypatch) -> Non
 
 
 def test_strategy_command_is_formatted_by_option_group() -> None:
-    command = _format_command([
-        "msmodeling", "inference", "text-generate", "MODEL",
-        "--num-queries", "1", "8", "--strategy", "tp-size=1",
-        "--html-file", "report.html",
-    ])
+    command = _format_command(
+        [
+            "msmodeling",
+            "inference",
+            "text-generate",
+            "MODEL",
+            "--num-queries",
+            "1",
+            "8",
+            "--strategy",
+            "tp-size=1",
+            "--html-file",
+            "report.html",
+        ]
+    )
     assert command.startswith("msmodeling inference text-generate MODEL \\\n")
     assert "  --num-queries 1 8 \\\n  --strategy tp-size=1 \\\n" in command
 
@@ -41,8 +51,10 @@ def test_repeated_strategy_arguments_are_explicit_not_enumerated() -> None:
     args = build_parser().parse_args(
         [
             "MODEL",
-            "--strategy", "TP1:tp=1,pp=1,dp=1",
-            "--strategy", "TP2:tp=2,pp=1,dp=1,devices=2",
+            "--strategy",
+            "TP1:tp=1,pp=1,dp=1",
+            "--strategy",
+            "TP2:tp=2,pp=1,dp=1,devices=2",
         ]
     )
     strategies = strategies_from_args(args)
@@ -52,9 +64,7 @@ def test_repeated_strategy_arguments_are_explicit_not_enumerated() -> None:
 
 
 def test_strategy_name_and_device_count_are_inferred() -> None:
-    args = build_parser().parse_args(
-        ["MODEL", "--strategy", "tp=8", "--strategy", "tp=4,ep=2"]
-    )
+    args = build_parser().parse_args(["MODEL", "--strategy", "tp=8", "--strategy", "tp=4,ep=2"])
     strategies = strategies_from_args(args)
     assert strategies[0].name == "TP8"
     assert strategies[0].num_devices == 8
@@ -71,14 +81,27 @@ def test_mtp_strategy_is_named_and_parsed() -> None:
 
 
 def test_original_cli_names_drive_multi_strategy_report() -> None:
-    args = build_parser().parse_args([
-        "MODEL", "--num-queries", "1", "2", "4",
-        "--strategy", "tp-size=4,ep-size=2",
-        "--quantize-linear-action", "DISABLED",
-        "--num-hidden-layers-override", "2",
-        "--ttft-limit", "10000", "--tpot-limit", "50",
-        "--html-file", "report.html",
-    ])
+    args = build_parser().parse_args(
+        [
+            "MODEL",
+            "--num-queries",
+            "1",
+            "2",
+            "4",
+            "--strategy",
+            "tp-size=4,ep-size=2",
+            "--quantize-linear-action",
+            "DISABLED",
+            "--num-hidden-layers-override",
+            "2",
+            "--ttft-limit",
+            "10000",
+            "--tpot-limit",
+            "50",
+            "--html-file",
+            "report.html",
+        ]
+    )
     assert _batch_sizes_from_args(args) == [1, 2, 4]
     assert strategies_from_args(args)[0].name == "TP4-EP2"
     assert args.num_hidden_layers == 2
@@ -134,16 +157,26 @@ def test_mtp_itl_folds_full_decode_step_by_average_tokens(monkeypatch) -> None:
     def fake_phase_report(**kwargs):
         phase = kwargs["phase"]
         return LatencyReport(
-            model_id="MODEL", device="TEST_DEVICE", phase=phase,
-            query_length=3 if phase == "decode" else 4096, context_length=4096,
-            tp_size=4, quantize_linear="DISABLED", performance_model="analytic",
-            points=[SweepPoint(batch_size=1, latency_s=0.030,
-                               classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))],
+            model_id="MODEL",
+            device="TEST_DEVICE",
+            phase=phase,
+            query_length=3 if phase == "decode" else 4096,
+            context_length=4096,
+            tp_size=4,
+            quantize_linear="DISABLED",
+            performance_model="analytic",
+            points=[
+                SweepPoint(
+                    batch_size=1, latency_s=0.030, classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1)
+                )
+            ],
         )
 
     monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
-        model_id="MODEL", batch_sizes=[1], input_length=4096,
+        model_id="MODEL",
+        batch_sizes=[1],
+        input_length=4096,
         strategies=[StrategySpec("TP4-MTP2", num_devices=4, tp_size=4, num_mtp_tokens=2, acceptance_length=1.5)],
     )
     point = report.points[0]
@@ -159,19 +192,30 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
     def fake_phase_report(**kwargs):
         phase = kwargs["phase"]
         return LatencyReport(
-            model_id="MODEL", device="TEST_DEVICE", phase=phase,
-            query_length=1, context_length=4096, tp_size=1,
-            quantize_linear="DISABLED", performance_model="analytic",
+            model_id="MODEL",
+            device="TEST_DEVICE",
+            phase=phase,
+            query_length=1,
+            context_length=4096,
+            tp_size=1,
+            quantize_linear="DISABLED",
+            performance_model="analytic",
             points=[
-                SweepPoint(batch_size=batch, latency_s=0.001 * batch,
-                           classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))
+                SweepPoint(
+                    batch_size=batch,
+                    latency_s=0.001 * batch,
+                    classified=BoundShare(memory_s=1),
+                    components=BoundShare(memory_s=1),
+                )
                 for batch in kwargs["batches_per_rank"]
             ],
         )
 
     monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
-        model_id="MODEL", batch_sizes=[1, 2], input_length=4096,
+        model_id="MODEL",
+        batch_sizes=[1, 2],
+        input_length=4096,
         strategies=[StrategySpec("TP1"), StrategySpec("TP2", num_devices=2, tp_size=2)],
         command="msmodeling inference latency-trend MODEL --strategy tp=1",
     )
@@ -201,17 +245,32 @@ def test_strategy_report_marks_sla_timeout_region(monkeypatch) -> None:
         phase = kwargs["phase"]
         latency = 0.080 if phase == "decode" else 12.0
         return LatencyReport(
-            model_id="MODEL", device="TEST_DEVICE", phase=phase,
-            query_length=1, context_length=4096, tp_size=1,
-            quantize_linear="DISABLED", performance_model="analytic",
-            points=[SweepPoint(batch_size=1, latency_s=latency,
-                               classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))],
+            model_id="MODEL",
+            device="TEST_DEVICE",
+            phase=phase,
+            query_length=1,
+            context_length=4096,
+            tp_size=1,
+            quantize_linear="DISABLED",
+            performance_model="analytic",
+            points=[
+                SweepPoint(
+                    batch_size=1,
+                    latency_s=latency,
+                    classified=BoundShare(memory_s=1),
+                    components=BoundShare(memory_s=1),
+                )
+            ],
         )
 
     monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
-        model_id="MODEL", batch_sizes=[1], input_length=4096,
-        strategies=[StrategySpec("TP1")], ttft_sla_ms=10000, itl_sla_ms=50,
+        model_id="MODEL",
+        batch_sizes=[1],
+        input_length=4096,
+        strategies=[StrategySpec("TP1")],
+        ttft_sla_ms=10000,
+        itl_sla_ms=50,
     )
     page = render_strategy_html(report)
     assert page.count("class='sla-timeout-region'") == 2
@@ -227,16 +286,28 @@ def test_metrics_can_select_prefill_or_decode_only(monkeypatch) -> None:
     def fake_phase_report(**kwargs):
         calls.append(kwargs["phase"])
         return LatencyReport(
-            model_id="MODEL", device="TEST_DEVICE", phase=kwargs["phase"], query_length=1,
-            context_length=4096, tp_size=1, quantize_linear="DISABLED", performance_model="analytic",
-            points=[SweepPoint(batch_size=1, latency_s=0.01,
-                               classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1))],
+            model_id="MODEL",
+            device="TEST_DEVICE",
+            phase=kwargs["phase"],
+            query_length=1,
+            context_length=4096,
+            tp_size=1,
+            quantize_linear="DISABLED",
+            performance_model="analytic",
+            points=[
+                SweepPoint(
+                    batch_size=1, latency_s=0.01, classified=BoundShare(memory_s=1), components=BoundShare(memory_s=1)
+                )
+            ],
         )
 
     monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
-        model_id="MODEL", batch_sizes=[1], input_length=4096,
-        strategies=[StrategySpec("TP1")], metrics=["ttft"],
+        model_id="MODEL",
+        batch_sizes=[1],
+        input_length=4096,
+        strategies=[StrategySpec("TP1")],
+        metrics=["ttft"],
     )
     page = render_strategy_html(report)
     assert calls == ["prefill"]

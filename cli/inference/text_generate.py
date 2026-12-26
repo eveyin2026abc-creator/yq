@@ -17,13 +17,19 @@
 import json
 import logging
 import sys
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Any
 
 from cli.logo import print_logo
 from cli.registry.argparse_adapter import build_argparser, parse_module_args
 from cli.registry.datatypes import Param, ValidatorRef
 from cli.registry.modules import get_spec
-from cli.registry.modules.text_generate import EXPORT_OP_EFFICIENCY, OP_EFFICIENCY_MATCH, OP_EFFICIENCY_PROFILE
+from cli.registry.modules.text_generate import (
+    EXPORT_OP_EFFICIENCY,
+    OP_EFFICIENCY_MATCH,
+    OP_EFFICIENCY_PROFILE,
+    separate_batch_model,
+)
 from cli.registry.validators import pp_layer_partitions
 from cli.spec_cli import configure_std_logging
 from tensor_cast import config, device_profiles  # noqa: F401
@@ -72,10 +78,10 @@ def arg_parse(argv=None):
     """
     parser = build_argparser(_CLI_SPEC)
     raw_argv = list(argv) if argv is not None else None
-    args = parse_module_args(_CLI_SPEC, parser, argv)
+    effective_argv = raw_argv if raw_argv is not None else sys.argv[1:]
+    args = parse_module_args(_CLI_SPEC, parser, separate_batch_model(effective_argv))
     if args.pp_layer_partitions is not None:
         args.pp_layer_partition = tuple(json.loads(args.pp_layer_partitions))
-    effective_argv = raw_argv if raw_argv is not None else sys.argv[1:]
     args.num_speculative_tokens_explicit = argv_has_option(effective_argv, "--num-speculative-tokens")
     resolve_draft_block_and_acceptance(args, argv=raw_argv)
     # Bridge --speculative-method mtp --num-speculative-tokens N onto the
@@ -241,6 +247,44 @@ def _run_with_op_efficiency(model_runner, generate_inputs_func, *, profile_path,
     return metrics
 
 
+@dataclass
+class _BatchOutputs:
+    """Manage the runner's per-batch outputs while keeping its original trace path."""
+
+    runner: Any
+    user_input: Any
+    multiple: bool
+    empirical_path: str | None
+    profile_path: str | None
+    workbook_path: str | None
+
+    def __enter__(self):
+        self.original_trace = getattr(self.user_input, "chrome_trace", None)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.user_input.chrome_trace = self.original_trace
+
+    def before_batch(self, batch_size: int) -> None:
+        self.user_input.chrome_trace = _scoped_output_path(self.original_trace, batch_size, self.multiple)
+        _clear_empirical_metrics(self.runner)
+
+    def after_batch(self, batch_size: int, _metrics) -> None:
+        path = _scoped_output_path(self.empirical_path, batch_size, self.multiple)
+        _export_empirical_metrics(self.runner, path)
+
+    def run_workbook_batch(self, batch_size: int, observe):
+        from tensor_cast.core.input_generator import generate_inputs
+
+        return _run_with_op_efficiency(
+            self.runner,
+            generate_inputs,
+            profile_path=self.profile_path,
+            export_path=_scoped_output_path(self.workbook_path, batch_size, self.multiple),
+            runtime_observer=observe,
+        )
+
+
 def format_text_generate_command(arguments: list[str]) -> str:
     """Render the public text-generate command, one flag group per line."""
     import shlex
@@ -278,7 +322,7 @@ def main():
     # option is explicitly present.
     raw_argv = sys.argv[1:]
     if argv_has_option(raw_argv, "--strategy") or argv_has_option(raw_argv, "--strategy-file"):
-        from tools.latency_trend.cli import main as strategy_report_main
+        from cli.inference.latency_trend import main as strategy_report_main
 
         return strategy_report_main(raw_argv, command_name="text-generate")
 
@@ -359,54 +403,29 @@ def main():
     sweep = args.num_query_sweep
     html_file = getattr(args, "html_file", None)
     if html_file:
-        from tools.latency_trend.cli import write_report
-        from tools.latency_trend.report import report_payload
+        from cli.inference.latency_trend import emit_report
         from tools.latency_trend.sweep import sweep_loaded_runner
 
-        # HTML is an extra report. The metrics table still prints, and existing
-        # file outputs keep their own flags. Several batches must not overwrite
-        # one chrome trace or one empirical JSON, so those paths gain a batch suffix.
-        multiple = len(sweep) > 1
-        original_trace = getattr(user_input, "chrome_trace", None)
-
-        def _before_batch(batch_size: int) -> None:
-            user_input.chrome_trace = _scoped_output_path(original_trace, batch_size, multiple)
-            _clear_empirical_metrics(model_runner)
-
-        def _after_batch(batch_size: int, _metrics) -> None:
-            empirical_path = _scoped_output_path(args.export_empirical_metrics_file, batch_size, multiple)
-            _export_empirical_metrics(model_runner, empirical_path)
-
-        def _run_workbook_batch(batch_size, observe):
-            return _run_with_op_efficiency(
-                model_runner,
-                generate_inputs,
-                profile_path=args.op_efficiency_profile,
-                export_path=_scoped_output_path(args.export_op_efficiency, batch_size, multiple),
-                runtime_observer=observe,
-            )
-
         logger.info("Running latency trend for batches %s", " ".join(str(size) for size in sweep))
-        try:
+        with _BatchOutputs(
+            runner=model_runner,
+            user_input=user_input,
+            multiple=len(sweep) > 1,
+            empirical_path=args.export_empirical_metrics_file,
+            profile_path=args.op_efficiency_profile,
+            workbook_path=args.export_op_efficiency,
+        ) as outputs:
             report = sweep_loaded_runner(
                 model_runner,
                 user_input,
                 sweep,
                 show_metrics=not workbook_enabled,
-                run_batch=_run_workbook_batch if workbook_enabled else None,
-                before_batch=_before_batch,
-                after_batch=_after_batch,
+                run_batch=outputs.run_workbook_batch if workbook_enabled else None,
+                before_batch=outputs.before_batch,
+                after_batch=outputs.after_batch,
             )
-        finally:
-            user_input.chrome_trace = original_trace
         report.command = command
-        try:
-            html_path, json_path = write_report(report, html_file)
-        except ValueError as exc:
-            build_argparser(_CLI_SPEC).error(str(exc))
-        print(f"Wrote {html_path}")
-        print(f"Wrote {json_path}")
-        print(report_payload(report)["network_summary"])
+        html_path = emit_report(report, html_file, build_argparser(_CLI_SPEC))
         if getattr(args, "html_port", None):
             _serve_html_directory(html_path.parent, args.html_bind, args.html_port, html_path.name)
         return 0
