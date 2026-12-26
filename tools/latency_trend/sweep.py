@@ -161,6 +161,7 @@ def sweep_loaded_runner(
     show_metrics: bool = False,
     before_batch=None,
     after_batch=None,
+    run_batch=None,
 ) -> LatencyReport:
     """Resimulate ``batch_sizes`` on a runner already built by text-generate."""
     from tensor_cast.core.input_generator import generate_inputs
@@ -185,7 +186,10 @@ def sweep_loaded_runner(
             captured["runtime"] = runtime
 
         logger.info("Simulating batch_size=%s", batch_size)
-        metrics = runner.run_inference(generate_inputs_func=generate_inputs, runtime_observer=_observe)
+        if run_batch is None:
+            metrics = runner.run_inference(generate_inputs_func=generate_inputs, runtime_observer=_observe)
+        else:
+            metrics = run_batch(batch_size, _observe)
         if show_metrics:
             metrics.print_info()
         if after_batch is not None:

@@ -210,7 +210,7 @@ def align_decode_query_length(args, logger=None) -> None:
     args.query_length = decode_query_len
 
 
-def _run_with_op_efficiency(model_runner, generate_inputs_func, *, profile_path, export_path):
+def _run_with_op_efficiency(model_runner, generate_inputs_func, *, profile_path, export_path, runtime_observer=None):
     from tensor_cast.performance_model.op_efficiency import OpEfficiencySummary
     from tensor_cast.performance_model.op_efficiency_workbook import OpEfficiencyReport
 
@@ -224,6 +224,8 @@ def _run_with_op_efficiency(model_runner, generate_inputs_func, *, profile_path,
             report.observe(runtime)
         if summary is not None:
             summary.observe(runtime)
+        if runtime_observer is not None:
+            runtime_observer(runtime)
 
     metrics = model_runner.run_inference(generate_inputs_func=generate_inputs_func, runtime_observer=observe)
     metrics.print_info()
@@ -236,6 +238,7 @@ def _run_with_op_efficiency(model_runner, generate_inputs_func, *, profile_path,
         except ValueError as exc:
             sys.exit(str(exc))
         logging.getLogger(__name__).info("Exported operator efficiency workbook to %s", export_path)
+    return metrics
 
 
 def format_text_generate_command(arguments: list[str]) -> str:
@@ -374,13 +377,23 @@ def main():
             empirical_path = _scoped_output_path(args.export_empirical_metrics_file, batch_size, multiple)
             _export_empirical_metrics(model_runner, empirical_path)
 
+        def _run_workbook_batch(batch_size, observe):
+            return _run_with_op_efficiency(
+                model_runner,
+                generate_inputs,
+                profile_path=args.op_efficiency_profile,
+                export_path=_scoped_output_path(args.export_op_efficiency, batch_size, multiple),
+                runtime_observer=observe,
+            )
+
         logger.info("Running latency trend for batches %s", " ".join(str(size) for size in sweep))
         try:
             report = sweep_loaded_runner(
                 model_runner,
                 user_input,
                 sweep,
-                show_metrics=True,
+                show_metrics=not workbook_enabled,
+                run_batch=_run_workbook_batch if workbook_enabled else None,
                 before_batch=_before_batch,
                 after_batch=_after_batch,
             )

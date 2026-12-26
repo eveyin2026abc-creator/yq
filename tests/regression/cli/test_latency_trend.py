@@ -562,3 +562,55 @@ def test_html_server_binds_localhost_and_serves_the_file(tmp_path) -> None:
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
+
+
+def test_html_preserves_operator_efficiency_export(tmp_path):
+    from pathlib import Path
+
+    from openpyxl import load_workbook
+
+    from cli.inference import text_generate
+    from tensor_cast.performance_model.op_efficiency_workbook import FULL_SHEET
+
+    model = Path(__file__).resolve().parents[2] / "assets/model_config/qwen3_dense_0_6b"
+
+    def run(stem, *options):
+        path = tmp_path / f"{stem}.xlsx"
+        result = run_cli_main(
+            text_generate.main,
+            [
+                str(model),
+                "--device",
+                "TEST_DEVICE",
+                "--prefill",
+                "--query-length",
+                "16",
+                "--num-hidden-layers-override",
+                "2",
+                "--export-op-efficiency",
+                str(path),
+                "--num-queries",
+                "1",
+                *options,
+            ],
+        )
+        assert result.returncode == 0, result.stderr
+        return [line for line in result.stdout.splitlines() if "[analytic] Execution time:" in line]
+
+    def rows(name):
+        workbook = load_workbook(tmp_path / name, read_only=True)
+        try:
+            return list(workbook[FULL_SHEET].values)
+        finally:
+            workbook.close()
+
+    baseline = run("baseline")
+    assert len(baseline) == 1
+    html = tmp_path / "latency.html"
+    assert run("single", "--html-file", str(html)) == baseline
+    assert html.exists()
+    assert rows("single.xlsx") == rows("baseline.xlsx")
+    times = run("multi", "2", "--html-file", str(html))
+    assert len(times) == 2 and times[:1] == baseline
+    assert rows("multi.batch1.xlsx") == rows("baseline.xlsx")
+    assert rows("multi.batch2.xlsx")
