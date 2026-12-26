@@ -181,8 +181,13 @@ def sweep_loaded_runner(
         if runtime is None:
             raise RuntimeError(f"batch {batch_size} finished without a runtime")
         model_name = metrics.perf_model_name or model_name
-        latency_s = float(metrics.execution_time_s.get(model_name, 0.0))
-        available = float(getattr(metrics, "device_memory_available_gb", 0.0))
+        latency = metrics.execution_time_s.get(model_name)
+        if latency is None:
+            raise ValueError(f"batch {batch_size} missing execution time for {model_name}")
+        if getattr(metrics, "device_memory_available_gb", None) is None:
+            raise ValueError(f"batch {batch_size} missing device_memory_available_gb")
+        latency_s = float(latency)
+        available = float(metrics.device_memory_available_gb)
         point = point_from_runtime(
             batch_size,
             latency_s,
@@ -234,7 +239,7 @@ def _strategy_phase_report(
     phase: str,
     quantize_linear: str,
     performance_model: str,
-    num_hidden_layers: int,
+    num_hidden_layers: Optional[int],
 ) -> LatencyReport:
     """Run one fixed strategy for one phase across the supplied per-rank batches."""
     import tensor_cast.device_profiles  # noqa: F401
@@ -265,7 +270,7 @@ def _strategy_phase_report(
         quantize_linear_action=QuantizeLinearAction(quantize_linear),
         performance_model=performance_model,
         do_compile=False,
-        num_hidden_layers_override=num_hidden_layers,
+        **({"num_hidden_layers_override": num_hidden_layers} if num_hidden_layers is not None else {}),
     )
     logger.info("Building strategy=%s phase=%s", strategy.name, phase)
     return sweep_loaded_runner(ModelRunner(user_input), user_input, batches_per_rank)
@@ -280,7 +285,7 @@ def run_strategy_comparison(
     device: str = "TEST_DEVICE",
     quantize_linear: str = "DISABLED",
     performance_model: str = "analytic",
-    num_hidden_layers: int = 0,
+    num_hidden_layers: Optional[int] = None,
     ttft_sla_ms: Optional[float] = None,
     itl_sla_ms: Optional[float] = None,
     command: str = "",

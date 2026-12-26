@@ -74,7 +74,7 @@ def comparison_payload(reports: Sequence[StrategyLatencyReport]) -> dict:
                         "oom": item.prefill_oom if prefill else item.decode_oom,
                         "error": item.error if seconds is None else None,
                         "step": None if prefill or item.decode_step_s is None else item.decode_step_s * 1000,
-                        "tokens": None if prefill else item.average_tokens_per_step,
+                        "tokens": None if prefill or seconds is None else item.average_tokens_per_step,
                     }
                 )
     return {
@@ -160,7 +160,8 @@ def _table(report: StrategyLatencyReport) -> str:
                 values.append(_metric_value(point.itl_s, point.decode_oom, report.itl_sla_ms, "ITL"))
             if mtp:
                 step = "—" if point.decode_step_s is None else f"{point.decode_step_s * 1e3:.3f}"
-                values.extend([step, f"{point.average_tokens_per_step:.2f}"])
+                tokens = "—" if point.itl_s is None else f"{point.average_tokens_per_step:.2f}"
+                values.extend([step, tokens])
             if point.error:
                 values[0] += f"<small class='bad'>{html.escape(point.error)}</small>"
             for c, value in enumerate(values):

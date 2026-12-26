@@ -1109,6 +1109,8 @@ def validate_pp_layer_partitions(params: dict[str, Any], provided: set[str] | No
 
 def parse_latency_batches(raw: str) -> list[int]:
     """Parse the original comma-separated --batch-sizes option."""
+    if not isinstance(raw, str):
+        raise ValueError("batch sizes must be a comma-separated string")
     try:
         sizes = [int(part) for part in raw.split(",") if part.strip()]
     except ValueError as exc:

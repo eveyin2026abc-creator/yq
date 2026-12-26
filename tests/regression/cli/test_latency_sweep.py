@@ -257,13 +257,17 @@ def test_global_batches_mtp_and_report_units(monkeypatch):
     from tensor_cast.core import model_runner
 
     built = []
+    batches = []
 
     class Runner:
+        request_info_default = None
+
         def __init__(self, config):
             built.append((config.decode, config.query_len, config.context_length, config.dp_size))
             self.decode = config.decode
 
         def run_inference(self, *, runtime_observer, **_kwargs):
+            batches.append(self.request_info_default[0].concurrency)
             runtime_observer(SimpleNamespace(event_list=[]))
             return SimpleNamespace(
                 perf_model_name="analytic",
@@ -282,16 +286,23 @@ def test_global_batches_mtp_and_report_units(monkeypatch):
         ttft_sla_ms=90,
         itl_sla_ms=2,
     )
+    assert batches == [2, 4, 2, 4]
     assert built == [(False, 128, 0, 2), (True, 4, 128, 2)]
     assert [p.batch_per_dp_rank for p in report.points] == [None, 2, 4]
     assert "not divisible" in report.points[0].error
     payload = comparison_payload([report])
     assert [p["latency"] for p in payload["points"]] == [None, None, 100, 2, 100, 2]
+    assert payload["points"][1]["tokens"] is None
+    assert payload["points"][3]["tokens"] == 3
     assert payload["points"][3]["step"] == 6
     assert payload["points"][3]["oom"]
     assert payload["reports"][0]["points"][1]["itl_ms"] == 2
     table = _table(report)
     assert "TTFT 超时" in table and "ITL 超时" not in table
+    report.points[1].itl_s = report.points[1].decode_step_s = None
+    report.points[1].average_tokens_per_step = 1.0
+    report.points[1].error = "decode failed"
+    assert ">1.00</td>" not in _table(report)
     assert "OOM" in table and "DP&lt;2&gt;" in _strategy_filters(report)
 
 
@@ -303,7 +314,26 @@ def test_batch_and_strategy_validation():
     assert ".html" in validators.html_output_path("out.json")
     assert "--html-file" in validators.text_generate_batch_report({"num-queries": [1, 2]})
     assert "--html-port" in validators.text_generate_batch_report({"html-port": 8000})
-    for invalid in ("", "2,0", "invalid"):
+    for invalid in ("", "2,0", "invalid", None, 1, [2]):
         assert validators.strategy_report({"strategy": ["tp=1"], "batch-sizes": invalid})
     with pytest.raises(ValueError, match="num_devices"):
         StrategySpec("wrong", dp_size=2)
+
+
+@pytest.mark.parametrize("missing", ["analytic", "device_memory_available_gb"])
+def test_missing_metrics_are_not_zero_samples(missing):
+    metrics = SimpleNamespace(
+        perf_model_name="analytic", execution_time_s={"analytic": 0.1}, device_memory_available_gb=0, breakdowns={}
+    )
+    if missing == "analytic":
+        metrics.execution_time_s.clear()
+    else:
+        del metrics.device_memory_available_gb
+
+    def run_batch(_batch, observe):
+        observe(SimpleNamespace(event_list=[]))
+        return metrics
+
+    config = SimpleNamespace(get_request_info=lambda: object())
+    with pytest.raises(ValueError, match=missing):
+        sweep_loaded_runner(SimpleNamespace(), config, [1], run_batch=run_batch)
