@@ -8,8 +8,10 @@ import pytest
 
 from serving_cast.service.device_comparison import render_comparison
 from serving_cast.service.optimizer_curve_plots import _scatter_rows
-from cli.inference import latency_trend as cli
-from tools.latency_trend.sweep import StrategyLatencyPoint, StrategyLatencyReport
+from cli.inference.reports import comparison
+from cli.main import main
+from tests.helpers.cli_runner import run_cli_main
+from cli.inference.reports.sweep import StrategyLatencyPoint, StrategyLatencyReport
 
 
 @pytest.mark.parametrize("phase,latency", [("prefill", 15), ("decode", 3), ("mixed", 3)])
@@ -68,27 +70,28 @@ def test_multi_device_report(monkeypatch, tmp_path):
             command=kwargs["command"],
         )
 
-    monkeypatch.setattr(cli, "run_strategy_comparison", fake_report)
+    monkeypatch.setattr(comparison, "run_strategy_comparison", fake_report)
     path = tmp_path / "out" / "report.html"
-    assert (
-        cli.main(
-            [
-                "MODEL",
-                "--devices",
-                "TEST_DEVICE",
-                "ATLAS_950_486T_96G",
-                "--device",
-                "TEST_DEVICE",
-                "--strategy",
-                "tp=2",
-                "--num-queries",
-                "2",
-                "--html-file",
-                str(path),
-            ]
-        )
-        == 0
+    result = run_cli_main(
+        main,
+        [
+            "inference",
+            "text-generate",
+            "MODEL",
+            "--devices",
+            "TEST_DEVICE",
+            "ATLAS_950_486T_96G",
+            "--device",
+            "TEST_DEVICE",
+            "--strategy",
+            "tp=2",
+            "--num-queries",
+            "2",
+            "--html-file",
+            str(path),
+        ],
     )
+    assert result.returncode == 0, result.stderr
     payload = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
     assert seen == payload["devices"] == ["TEST_DEVICE", "ATLAS_950_486T_96G"]
     assert [p["latency"] for p in payload["points"]] == [100, 3, 100, 3]

@@ -21,6 +21,7 @@ from __future__ import annotations
 import html
 import json
 from dataclasses import asdict, dataclass, field
+from operator import attrgetter
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import torch
@@ -211,7 +212,7 @@ class LatencyReport:
 def bound_transitions(points: Sequence[Any], bound_of, batch_of=None) -> list[BoundTransition]:
     """Record the batch size where the dominant bound changes."""
     if batch_of is None:
-        batch_of = lambda point: point.batch_size
+        batch_of = attrgetter("batch_size")
     changes: list[BoundTransition] = []
     previous: Optional[str] = None
     for point in points:
@@ -232,11 +233,7 @@ def select_top_operators(points: Sequence[SweepPoint], top_k: int) -> list[str]:
             if point.latency_s and operator.total_s / point.latency_s >= 0.10:
                 significant.add(operator.name)
     ranked = sorted(totals.items(), key=lambda item: (-item[1], item[0]))
-    return [
-        name
-        for index, (name, _total) in enumerate(ranked)
-        if index < top_k or name in significant
-    ]
+    return [name for index, (name, _total) in enumerate(ranked) if index < top_k or name in significant]
 
 
 def _tensor_list_label(values: Sequence[Any]) -> Optional[str]:
@@ -703,10 +700,7 @@ def render_html(report: LatencyReport, *, download_name: Optional[str] = None) -
         _network_table(report),
         "</section>",
         f"<section><h2>{html.escape(display_model)} · {html.escape(phase_label)} 关键算子时延趋势</h2>",
-        "<ul class='note'>"
-        "<li>横轴是 batch。</li>"
-        "<li>每条线是同一个算子在各个 batch 上的平均耗时。</li>"
-        "</ul>",
+        "<ul class='note'><li>横轴是 batch。</li><li>每条线是同一个算子在各个 batch 上的平均耗时。</li></ul>",
         "<div class='section-tools'><p id='point-readout' class='section-readout'>"
         "点击算子曲线圆点，查看 batch、analytic avg、bound 与占整网比例。</p>",
         _legend(),
@@ -863,9 +857,7 @@ def _meta_badges(report: LatencyReport) -> str:
         report.quantize_linear,
         report.performance_model,
     )
-    return "<div class='meta-badges'>" + "".join(
-        f"<span>{html.escape(str(item))}</span>" for item in items
-    ) + "</div>"
+    return "<div class='meta-badges'>" + "".join(f"<span>{html.escape(str(item))}</span>" for item in items) + "</div>"
 
 
 def _share_from_percent(percent: Mapping[str, float], scale: float) -> BoundShare:
@@ -968,9 +960,7 @@ def _operator_tags(report: LatencyReport, names: Sequence[str]) -> str:
     return "<aside class='operator-filter' id='op-tags'>" + "".join(buttons) + "</aside>"
 
 
-def _operator_detail_panels(
-    report: LatencyReport, names: Sequence[str], labels: Mapping[str, str]
-) -> str:
+def _operator_detail_panels(report: LatencyReport, names: Sequence[str], labels: Mapping[str, str]) -> str:
     panels = [
         "<section class='operator-details' id='op-details'>",
         "<div class='detail-heading'><h3>算子详情</h3><span>点击上方 label 查看 shape 与占整网时间</span></div>",
@@ -1005,9 +995,7 @@ def _operator_detail_panels(
             f"<dt>输入 shape</dt><dd><code>{html.escape(shape or '无 shape 信息')}</code></dd></dl>"
             "<table class='detail-table'><thead><tr><th>batch</th><th>analytic avg ms</th>"
             "<th>调用次数</th><th>analytic total ms</th><th>整网时间 ms</th>"
-            "<th>占整网</th><th>bound</th></tr></thead><tbody>"
-            + "".join(rows)
-            + "</tbody></table></article>"
+            "<th>占整网</th><th>bound</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></article>"
         )
     panels.append("</section>")
     return "".join(panels)
@@ -1146,9 +1134,7 @@ def _latency_chart(
         if is_oom and oom_indexes and index == oom_indexes[0]:
             label_x = min(x + 8, width - pad_r - 28)
             label_y = max(y - 10, pad_t + 13)
-            dots.append(
-                f"<text x='{label_x:.1f}' y='{label_y:.1f}' class='oom first-oom-label'>OOM</text>"
-            )
+            dots.append(f"<text x='{label_x:.1f}' y='{label_y:.1f}' class='oom first-oom-label'>OOM</text>")
     y_ticks = []
     for step in range(4):
         value = y_max * step / 3
@@ -1247,9 +1233,7 @@ def _top_trend_chart(report: LatencyReport) -> str:
             f"data-step='{step}'>{value:.3g}</text>"
         )
     for index, batch in enumerate(batches):
-        parts.append(
-            f"<text x='{x_at(index):.1f}' y='{height - 12}' text-anchor='middle' class='tick'>{batch}</text>"
-        )
+        parts.append(f"<text x='{x_at(index):.1f}' y='{height - 12}' text-anchor='middle' class='tick'>{batch}</text>")
     for series_index, (name, values, bounds, shares) in enumerate(prepared):
         color = SERIES_COLORS[series_index % len(SERIES_COLORS)]
         all_coords: list[str] = []
@@ -1344,8 +1328,12 @@ def _top_latency_table(report: LatencyReport) -> str:
             "<tr class='op-row' data-op='"
             + html.escape(name, quote=True)
             + "'><td class='op'>"
-            + "<strong>" + html.escape(labels[name]) + "</strong>"
-            + "<details><summary>完整名称</summary><code>" + html.escape(name) + "</code></details>"
+            + "<strong>"
+            + html.escape(labels[name])
+            + "</strong>"
+            + "<details><summary>完整名称</summary><code>"
+            + html.escape(name)
+            + "</code></details>"
             + "</td>"
             + "".join(cells)
             + "<td>"

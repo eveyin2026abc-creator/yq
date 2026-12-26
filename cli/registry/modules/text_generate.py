@@ -20,6 +20,8 @@ Defines all text_generate CLI parameters including shared params (from shared.py
 and module-specific params.
 """
 
+import argparse
+
 from cli.registry import shared as S
 from cli.registry import validators as V
 from cli.registry.datatypes import ModuleSpec, Param, ValidatorRef
@@ -528,7 +530,10 @@ SPEC = ModuleSpec(
         "# Latency and bound trend across batch sizes\n"
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 1 2 4 8 "
         "--query-length 1 --context-length 4096 --decode --device TEST_DEVICE "
-        "--dump-op-bound-results --html-file latency-trend.html --html-port 8771"
+        "--dump-op-bound-results --html-file latency-trend.html --html-port 8771\n"
+        "# Compare fixed strategies (or use --strategy-file for JSON/YAML)\n"
+        "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --input-length 1024 "
+        "--strategy tp=1 --strategy tp=2 --metrics ttft,itl --html-file strategies.html"
     ),
     cli_output_help=(
         "Metrics table on stdout. Optional chrome trace via --chrome-trace-file. "
@@ -650,4 +655,75 @@ SPEC = ModuleSpec(
         ),
         ValidatorRef(name="profilingDatabaseRequired", fn=V.validate_profiling_database),
     ],
+)
+
+
+# Fixed strategies define their own parallelism and phase lengths. Keep their
+# defaults independent of the ordinary single-run options and the Web UI.
+STRATEGY_SPEC = ModuleSpec(
+    module_id=SPEC.module_id,
+    title="Batch-size latency trends",
+    cli_prog=SPEC.cli_prog,
+    cli_description="Compare batch sizes and explicit parallel strategies in an offline HTML report.",
+    log_options=False,
+    fields=[
+        S.MODEL_ID,
+        NUM_QUERIES.override(required=False, cli_help="Global batch sizes to scan, e.g. --num-queries 1 2 4 8."),
+        Param(name="batch-sizes", data_type="string", default="1,2,4,8,16,32,64", cli_help=argparse.SUPPRESS),
+        Param(
+            name="device",
+            data_type="string[]",
+            nargs="+",
+            cli_action="extend",
+            cli_extra_flags=("devices",),
+            cli_help="Hardware profiles to compare with --strategy. Default: TEST_DEVICE.",
+        ),
+        Param(
+            name="input-length",
+            data_type="integer",
+            default=4096,
+            cli_help="Prompt length used for TTFT and ITL in multi-strategy mode.",
+        ),
+        Param(
+            name="strategy",
+            data_type="string",
+            cli_action="append",
+            default=[],
+            cli_metavar="[NAME:]tp-size=N,pp-size=N,dp-size=N,ep-size=N,dcp-size=N",
+            cli_help="Repeat to compare fixed strategies, e.g. tp=4,ep=2,mtp=2,accept=1.8. "
+            "Name and device count are inferred when omitted. No search is performed.",
+        ),
+        Param(name="strategy-file", data_type="string", cli_help="JSON or YAML file with a strategies list."),
+        Param(
+            name="ttft-limit",
+            data_type="number",
+            cli_extra_flags=("ttft-sla-ms",),
+            cli_dest="ttft_sla_ms",
+            cli_help="TTFT limit in milliseconds.",
+        ),
+        Param(
+            name="tpot-limit",
+            data_type="number",
+            cli_extra_flags=("itl-sla-ms",),
+            cli_dest="itl_sla_ms",
+            cli_help="ITL/TPOT limit in milliseconds per token.",
+        ),
+        Param(name="metrics", data_type="string", default="ttft,itl", cli_help="Metrics: ttft, itl, or ttft,itl."),
+        Param(
+            name="quantize-linear-action",
+            data_type="string",
+            default="DISABLED",
+            cli_extra_flags=("quantize-linear",),
+            cli_dest="quantize_linear",
+        ),
+        Param(name="performance-model", data_type="string", default="analytic", choices=["analytic"]),
+        NUM_HIDDEN_LAYERS_OVERRIDE.override(cli_extra_flags=("num-hidden-layers",), cli_dest="num_hidden_layers"),
+        HTML_FILE.override(
+            default="latency-trend.html",
+            cli_extra_flags=("output",),
+            cli_dest="output",
+            cli_help="HTML output path. A JSON file with the same stem is written beside it.",
+        ),
+    ],
+    validators=[ValidatorRef(name="strategyReport", fn=V.strategy_report)],
 )

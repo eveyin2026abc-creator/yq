@@ -28,6 +28,7 @@ from cli.registry.modules.text_generate import (
     EXPORT_OP_EFFICIENCY,
     OP_EFFICIENCY_MATCH,
     OP_EFFICIENCY_PROFILE,
+    STRATEGY_SPEC,
     separate_batch_model,
 )
 from cli.registry.validators import pp_layer_partitions
@@ -322,9 +323,13 @@ def main():
     # option is explicitly present.
     raw_argv = sys.argv[1:]
     if argv_has_option(raw_argv, "--strategy") or argv_has_option(raw_argv, "--strategy-file"):
-        from cli.inference.latency_trend import main as strategy_report_main
+        from cli.inference.reports.comparison import run_strategy_report
+        from serving_cast.service.device_comparison import format_command
 
-        return strategy_report_main(raw_argv, command_name="text-generate")
+        parser = build_argparser(STRATEGY_SPEC)
+        args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
+        command = format_command(["msmodeling", "inference", "text-generate", *raw_argv])
+        return run_strategy_report(args, command, parser)
 
     args = arg_parse()
     command = format_text_generate_command(sys.argv[1:])
@@ -403,8 +408,8 @@ def main():
     sweep = args.num_query_sweep
     html_file = getattr(args, "html_file", None)
     if html_file:
-        from cli.inference.latency_trend import emit_report
-        from tools.latency_trend.sweep import sweep_loaded_runner
+        from cli.inference.reports.output import emit_report
+        from cli.inference.reports.sweep import sweep_loaded_runner
 
         logger.info("Running latency trend for batches %s", " ".join(str(size) for size in sweep))
         with _BatchOutputs(

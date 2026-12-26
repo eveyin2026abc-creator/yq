@@ -14,9 +14,4 @@
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
 
-"""``python -m tools.latency_trend`` entry point."""
-
-from tools.latency_trend.cli import main
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+"""Optional HTML and JSON reports for text-generate."""

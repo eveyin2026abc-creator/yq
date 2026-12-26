@@ -70,6 +70,18 @@ python -m cli.inference.text_generate Qwen/Qwen3-32B --num-queries 10 --query-le
 
 For MoE models, you can use `--quantize-non-expert-linear-action` to specify an independent quantization scheme for attention projections, dense MLPs, and shared experts. Routed experts still use `--quantize-linear-action`.
 
+#### Compare latency across batch sizes
+
+Pass multiple batch sizes to `--num-queries` and set the report path with `--html-file`. The following command compares two decode batches on the same model.
+
+```bash
+msmodeling inference text-generate Qwen/Qwen3-32B \
+  --num-queries 1 2 --query-length 1 --context-length 4096 \
+  --decode --device TEST_DEVICE --html-file decode.html
+```
+
+Open `decode.html` offline to inspect network and operator latencies. The underlying data is in `decode.json`. For a single batch, `--html-file` is optional. To compare fixed parallel strategies, repeat `--strategy` as shown in the [multi-device example](msmodeling_throughput_optimizer_user_guide.md).
+
 #### Configure per-weight quantization with JSON
 
 Save the Linear weights you want to override in `quant.json`. Use exact weight names ending in `.weight` and uppercase quantization names. Use `FLOAT` to keep a weight at its floating-point precision. Unlisted weights use the CLI defaults. Here is an example for DeepSeek:
@@ -321,7 +333,7 @@ Its general usage is as follows:
 usage: text_generate.py [-h]
                         [--device <NAME>]
                         [--num-devices NUM_DEVICES] [--reserved-memory-gb RESERVED_MEMORY_GB]
-                        [--log-level {debug,info,warning,error,critical}] --num-queries NUM_QUERIES
+                        [--log-level {debug,info,warning,error,critical}] --num-queries NUM_QUERIES [NUM_QUERIES ...]
                         --query-length QUERY_LENGTH [--context-length CONTEXT_LENGTH] [--prefill] [--decode]
                         [--prefix-cache-hit-rate PREFIX_CACHE_HIT_RATE] [--num-mtp-tokens NUM_MTP_TOKENS]
                         [--no-repetition] [--compile] [--compile-allow-graph-break]
@@ -337,6 +349,7 @@ usage: text_generate.py [-h]
                         [--quantize-config PATH]
                         [--quantize-attention-action {DISABLED,INT8,FP8,HIF8,MXFP8,MXFP4}] [--graph-log-path GRAPH_LOG_DIR]
                         [--dump-input-shapes] [--dump-op-bound-results] [--chrome-trace-file CHROME_TRACE]
+                        [--html-file FILE]
                         [--num-hidden-layers-override NUM_HIDDEN_LAYERS_OVERRIDE]
                         [--op-efficiency-profile <FILE>] [--export-op-efficiency <FILE>] [--op-efficiency-match {invocation,operator}] [--tp-size TP_SIZE]
                         [--dp-size DP_SIZE] [--ep-size EP_SIZE] [--o-proj-tp-size O_PROJ_TP_SIZE]
@@ -366,7 +379,7 @@ The main parameters are as follows:
 | --num-devices                        | General Options | Optional | Specifies the number of devices participating in the simulation.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: 1. |
 | --reserved-memory-gb                 | General Options | Optional | Specifies the amount of device memory reserved for the system on each device, in GB.<br>1. Type: Float.<br>2. Value range: non-negative number. Set to 0 to reserve no system memory.<br>3. Default: 0.0. |
 | --log-level                          | General Options | Optional | Specifies the log level.<br>1. Type: Str.<br>2. Reference values: `debug`, `info`, `warning`, `error`, `critical`.<br>3. Default: `error`. |
-| --num-queries                        | LLM Options | Required | Number of queries in this simulation.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: none. |
+| --num-queries                        | LLM Options | Required | One or more positive batch sizes. Passing multiple values requires `--html-file`. |
 | --query-length                       | LLM Options | Required | New input token length of each query.<br>1. Type: Int.<br>2. Value range: positive integer.<br>3. Default: none. |
 | --context-length                     | LLM Options | Optional | Existing context token length of each query.<br>1. Type: Int.<br>2. Value range: non-negative integer.<br>3. Default: 0. |
 | --decode                             | LLM Options | Optional | Enables autoregressive decode mode. When not set, the simulation runs in prefill mode.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`.<br>4. Mutually exclusive with `--prefill`. |
@@ -394,6 +407,7 @@ The main parameters are as follows:
 | --graph-log-path                     | Debugging Options | Optional | Specifies the output **directory** for the compilation graph log. Use it only when debugging the compile path. Each pass writes multiple dump files to this directory.<br>1. Type: Str.<br>2. Value range: directory path.<br>3. Default: `None`. |
 | --dump-input-shapes                  | Debugging Options | Optional | Outputs the input shape information to help troubleshoot the model input configuration.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
 | --dump-op-bound-results              | Debugging Options | Optional | Outputs the operator-level memory, communication, MMA, and GP bound ratios in the result table.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
+| --html-file              | Debugging Options | Optional | Write an offline HTML report and a JSON file with the same base name. |
 | --chrome-trace-file                  | Debugging Options | Optional | Specifies the Chrome trace output path for exporting the performance timeline.<br>1. Type: Str.<br>2. Value range: file path.<br>3. Default: `None`. |
 | --num-hidden-layers-override         | Debugging Options | Optional | Overrides the number of hidden layers in the model. For debugging only.<br>1. Type: Int.<br>2. Value range: non-negative integer.<br>3. Default: 0. |
 | --op-efficiency-profile              | Debugging Options | Optional | Imports an existing `.xlsx` workbook and recomputes performance using its compute, HBM, and communication efficiency overrides. Uses `analytic` by default when you omit `--performance-model`. No workbook is imported by default. |

@@ -25,15 +25,15 @@ from tensor_cast.performance_model.bound_analyzer import COMPUTE_BOUND_MMA, MEMO
 
 from cli.main import main
 from tests.helpers.cli_runner import run_cli_main
-from tools.latency_trend.cli import build_parser, config_from_args, write_report
-from tools.latency_trend.report import (
+from cli.inference.reports.output import write_report
+from cli.inference.reports.latency import (
     BoundShare,
     LatencyReport,
     OperatorSample,
     SweepPoint,
     render_html,
 )
-from tools.latency_trend.sweep import point_from_runtime, sweep_loaded_runner
+from cli.inference.reports.sweep import point_from_runtime, sweep_loaded_runner
 
 
 def _sample(name: str, latency_s: float, memory_s: float, mma_s: float) -> OperatorSample:
@@ -401,25 +401,27 @@ def test_point_from_runtime_sums_operator_components() -> None:
     assert point.operators[0].bound == COMPUTE_BOUND_MMA
 
 
-def test_decode_defaults_and_explicit_lengths() -> None:
-    parser = build_parser()
-    decode = config_from_args(parser.parse_args(["org/model"]))
-    prefill = config_from_args(parser.parse_args(["org/model", "--phase", "prefill", "--query-length", "128"]))
+def test_report_uses_text_generate_phase_and_lengths() -> None:
+    from cli.inference.text_generate import arg_parse
 
-    assert decode.phase == "decode"
+    base = ["org/model", "--num-queries", "1", "2", "--html-file", "trend.html"]
+    decode = arg_parse([*base, "--decode", "--query-length", "1", "--context-length", "4096"])
+    prefill = arg_parse([*base, "--prefill", "--query-length", "128"])
+
+    assert decode.decode
     assert decode.query_length == 1
     assert decode.context_length == 4096
-    assert decode.batch_sizes == [1, 2, 4, 8, 16, 32, 64]
+    assert decode.num_query_sweep == [1, 2]
+    assert not prefill.decode
     assert prefill.query_length == 128
     assert prefill.context_length == 0
 
 
-def test_latency_trend_help_lists_batch_sweep() -> None:
-    result = run_cli_main(main, ["inference", "latency-trend", "--help"], prog="msmodeling")
-
+def test_text_generate_help_lists_report_options() -> None:
+    result = run_cli_main(main, ["inference", "text-generate", "--help"], prog="msmodeling")
     assert result.returncode == 0
     assert "--num-queries" in result.stdout
-    assert "--phase" in result.stdout
+    assert "--strategy" in result.stdout
     assert "--html-file" in result.stdout
 
 

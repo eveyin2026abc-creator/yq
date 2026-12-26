@@ -14,7 +14,7 @@
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
 
-"""Regression checks for the latency CLI entry points and offline wheel."""
+"""Regression checks for text-generate reports and the offline wheel."""
 
 import json
 import subprocess
@@ -25,9 +25,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.inference import latency_trend, text_generate
+from cli.inference import text_generate
+from cli.inference.reports import comparison
 from cli.main import main
-from cli.registry.modules import get_spec
+from cli.registry.modules import MODULE_SPECS
 from tests.helpers.cli_runner import run_cli_main
 
 
@@ -61,28 +62,50 @@ def test_invalid_batch_is_a_cli_error(bad):
     assert "Traceback" not in result.stderr
 
 
-def test_registered_legacy_command_and_shared_output(tmp_path, monkeypatch):
-    from tools.latency_trend.report import BoundShare, LatencyReport, SweepPoint
+def test_reports_are_part_of_text_generate():
+    result = run_cli_main(main, ["inference", "--help"], prog="msmodeling")
+    assert result.returncode == 0
+    assert "text-generate" in result.stdout
+    assert "latency-trend" not in result.stdout
+    assert "latency_trend" not in MODULE_SPECS
 
-    assert get_spec("latency_trend").validators
+
+def test_strategy_file_and_inline_flags_share_one_output_path(tmp_path, monkeypatch):
+    from cli.inference.reports.sweep import StrategyLatencyPoint, StrategyLatencyReport
+
     recorded = []
 
-    def fake_sweep(config):
-        recorded.append(config)
-        point = SweepPoint(batch_size=1, latency_s=0.01, classified=BoundShare(), components=BoundShare())
-        return LatencyReport("MODEL", "TEST_DEVICE", "decode", 1, 4096, 1, "DISABLED", "analytic", [point])
+    def fake_comparison(**options):
+        recorded.append(options)
+        return StrategyLatencyReport(
+            "MODEL",
+            options["device"],
+            4096,
+            [1, 2],
+            options["strategies"],
+            [StrategyLatencyPoint("TP1", n, n, ttft_s=0.1, itl_s=0.002) for n in (1, 2)],
+            command=options["command"],
+        )
 
-    monkeypatch.setattr(latency_trend, "run_sweep", fake_sweep)
-    for i, args in enumerate([["MODEL", "--batch-sizes", "1,2"], ["--num-queries", "1", "2", "MODEL"]]):
+    monkeypatch.setattr(comparison, "run_strategy_comparison", fake_comparison)
+    strategy_file = tmp_path / "strategies.json"
+    strategy_file.write_text(json.dumps({"strategies": [{"tp": 1}]}), encoding="utf-8")
+    for i, args in enumerate(
+        [
+            ["MODEL", "--batch-sizes", "1,2", "--strategy", "tp=1"],
+            ["--num-queries", "1", "2", "MODEL", "--strategy-file", str(strategy_file)],
+        ]
+    ):
         path = tmp_path / f"trend{i}.html"
-        result = run_cli_main(main, ["inference", "latency-trend", *args, "--output", str(path)])
+        result = run_cli_main(main, ["inference", "text-generate", *args, "--html-file", str(path)])
         assert result.returncode == 0, result.stderr
         payload = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
         assert result.stdout.count("Wrote ") == 2
-        assert payload["network_summary"] in result.stdout
+        assert payload["command"].startswith("msmodeling inference text-generate")
+        assert payload["batch_sizes"] == [1, 2]
         assert path.is_file()
-    assert recorded[0] == recorded[1]
-    assert recorded[0].batch_sizes == [1, 2]
+    assert recorded[0]["strategies"] == recorded[1]["strategies"]
+    assert recorded[0]["batch_sizes"] == recorded[1]["batch_sizes"] == [1, 2]
 
 
 def test_trace_is_restored_if_batch_fails():
@@ -98,13 +121,14 @@ def test_trace_is_restored_if_batch_fails():
     assert user.chrome_trace == "trace.json"
 
 
-def test_wheel_exposes_latency_cli_outside_source_tree(tmp_path, monkeypatch):
+def test_wheel_exposes_text_generate_reports_outside_source_tree(tmp_path, monkeypatch):
     build = pytest.importorskip("hatchling.build")
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     wheel = tmp_path / build.build_wheel(str(tmp_path))
     installed = tmp_path / "installed"
     with zipfile.ZipFile(wheel) as archive:
-        assert "tools/latency_trend/cli.py" in archive.namelist()
+        assert "cli/inference/reports/latency.py" in archive.namelist()
+        assert not any(name.startswith(("tools/latency_trend/", "latency_trend/")) for name in archive.namelist())
         assert "serving_cast/service/device_comparison.html" in archive.namelist()
         archive.extractall(installed)
 
@@ -115,9 +139,14 @@ from pathlib import Path
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
 from cli.main import main
-from tools.latency_trend import cli
-assert Path(cli.__file__).is_relative_to(root)
-sys.argv = ['msmodeling', 'inference', 'latency-trend', '--help']
+from cli.inference import text_generate
+assert Path(text_generate.__file__).is_relative_to(root)
+text_generate.arg_parse(["MODEL", "--query-length", "1", "--num-queries", "1"])
+assert "cli.inference.reports" not in sys.modules
+from cli.inference.reports import comparison, latency, output, strategy, sweep
+for module in (comparison, latency, output, strategy, sweep):
+    assert Path(module.__file__).is_relative_to(root)
+sys.argv = ['msmodeling', 'inference', 'text-generate', '--help']
 sys.exit(main())
 """
     result = subprocess.run(

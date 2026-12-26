@@ -2,10 +2,13 @@
 
 import sys
 
-from tools.latency_trend.cli import _batch_sizes_from_args, _format_command, build_parser, strategies_from_args
-from tools.latency_trend.report import BoundShare, LatencyReport, SweepPoint
-from tools.latency_trend.strategy_report import render_strategy_html, strategy_payload
-from tools.latency_trend.sweep import StrategySpec, run_strategy_comparison
+from cli.inference.reports.comparison import strategies_from_args
+from cli.registry.argparse_adapter import build_argparser
+from cli.registry.modules.text_generate import STRATEGY_SPEC
+from serving_cast.service.device_comparison import format_command
+from cli.inference.reports.latency import BoundShare, LatencyReport, SweepPoint
+from cli.inference.reports.strategy import render_strategy_html, strategy_payload
+from cli.inference.reports.sweep import StrategySpec, run_strategy_comparison
 
 
 def test_text_generate_routes_strategy_options_to_comparison(monkeypatch) -> None:
@@ -13,22 +16,22 @@ def test_text_generate_routes_strategy_options_to_comparison(monkeypatch) -> Non
 
     captured = {}
 
-    def fake_main(argv, *, command_name):
-        captured["argv"] = argv
-        captured["command_name"] = command_name
+    def fake_report(args, command, parser):
+        captured["args"] = args
+        captured["command"] = command
         return 7
 
-    monkeypatch.setattr("cli.inference.latency_trend.main", fake_main)
+    monkeypatch.setattr("cli.inference.reports.comparison.run_strategy_report", fake_report)
     monkeypatch.setattr(sys, "argv", ["msmodeling", "MODEL", "--strategy", "tp-size=2"])
     assert text_generate.main() == 7
-    assert captured == {
-        "argv": ["MODEL", "--strategy", "tp-size=2"],
-        "command_name": "text-generate",
-    }
+    assert captured["args"].model_id == "MODEL"
+    assert captured["args"].strategy == ["tp-size=2"]
+    assert captured["args"].num_queries == [1, 2, 4, 8, 16, 32, 64]
+    assert captured["command"].startswith("msmodeling inference text-generate MODEL")
 
 
 def test_strategy_command_is_formatted_by_option_group() -> None:
-    command = _format_command(
+    command = format_command(
         [
             "msmodeling",
             "inference",
@@ -48,7 +51,7 @@ def test_strategy_command_is_formatted_by_option_group() -> None:
 
 
 def test_repeated_strategy_arguments_are_explicit_not_enumerated() -> None:
-    args = build_parser().parse_args(
+    args = build_argparser(STRATEGY_SPEC).parse_args(
         [
             "MODEL",
             "--strategy",
@@ -64,7 +67,7 @@ def test_repeated_strategy_arguments_are_explicit_not_enumerated() -> None:
 
 
 def test_strategy_name_and_device_count_are_inferred() -> None:
-    args = build_parser().parse_args(["MODEL", "--strategy", "tp=8", "--strategy", "tp=4,ep=2"])
+    args = build_argparser(STRATEGY_SPEC).parse_args(["MODEL", "--strategy", "tp=8", "--strategy", "tp=4,ep=2"])
     strategies = strategies_from_args(args)
     assert strategies[0].name == "TP8"
     assert strategies[0].num_devices == 8
@@ -73,7 +76,7 @@ def test_strategy_name_and_device_count_are_inferred() -> None:
 
 
 def test_mtp_strategy_is_named_and_parsed() -> None:
-    args = build_parser().parse_args(["MODEL", "--strategy", "tp=4,mtp=2,accept=1.8"])
+    args = build_argparser(STRATEGY_SPEC).parse_args(["MODEL", "--strategy", "tp=4,mtp=2,accept=1.8"])
     strategy = strategies_from_args(args)[0]
     assert strategy.name == "TP4-MTP2"
     assert strategy.num_mtp_tokens == 2
@@ -81,7 +84,7 @@ def test_mtp_strategy_is_named_and_parsed() -> None:
 
 
 def test_original_cli_names_drive_multi_strategy_report() -> None:
-    args = build_parser().parse_args(
+    args = build_argparser(STRATEGY_SPEC).parse_args(
         [
             "MODEL",
             "--num-queries",
@@ -102,7 +105,7 @@ def test_original_cli_names_drive_multi_strategy_report() -> None:
             "report.html",
         ]
     )
-    assert _batch_sizes_from_args(args) == [1, 2, 4]
+    assert args.num_queries == [1, 2, 4]
     assert strategies_from_args(args)[0].name == "TP4-EP2"
     assert args.num_hidden_layers == 2
     assert args.ttft_sla_ms == 10000
@@ -137,7 +140,7 @@ def test_strategy_comparison_uses_global_batch_and_two_phases(monkeypatch) -> No
             ],
         )
 
-    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    monkeypatch.setattr("cli.inference.reports.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
         model_id="MODEL",
         batch_sizes=[1, 2, 4],
@@ -172,7 +175,7 @@ def test_mtp_itl_folds_full_decode_step_by_average_tokens(monkeypatch) -> None:
             ],
         )
 
-    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    monkeypatch.setattr("cli.inference.reports.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
         model_id="MODEL",
         batch_sizes=[1],
@@ -211,13 +214,13 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
             ],
         )
 
-    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    monkeypatch.setattr("cli.inference.reports.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
         model_id="MODEL",
         batch_sizes=[1, 2],
         input_length=4096,
         strategies=[StrategySpec("TP1"), StrategySpec("TP2", num_devices=2, tp_size=2)],
-        command="msmodeling inference latency-trend MODEL --strategy tp=1",
+        command="msmodeling inference text-generate MODEL --strategy tp=1",
     )
     page = render_strategy_html(report)
     payload = strategy_payload(report)
@@ -231,7 +234,7 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
     assert payload["points"][0]["ttft_ms"] == 1.0
     assert "id='copy-command'" in page
     assert "--strategy tp=1" in page
-    assert payload["command"].startswith("msmodeling inference latency-trend")
+    assert payload["command"].startswith("msmodeling inference text-generate")
     assert "text-generate" in page
     assert '"PingFang SC"' in page
     assert "Token/step" not in page
@@ -263,7 +266,7 @@ def test_strategy_report_marks_sla_timeout_region(monkeypatch) -> None:
             ],
         )
 
-    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    monkeypatch.setattr("cli.inference.reports.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
         model_id="MODEL",
         batch_sizes=[1],
@@ -301,7 +304,7 @@ def test_metrics_can_select_prefill_or_decode_only(monkeypatch) -> None:
             ],
         )
 
-    monkeypatch.setattr("tools.latency_trend.sweep._strategy_phase_report", fake_phase_report)
+    monkeypatch.setattr("cli.inference.reports.sweep._strategy_phase_report", fake_phase_report)
     report = run_strategy_comparison(
         model_id="MODEL",
         batch_sizes=[1],

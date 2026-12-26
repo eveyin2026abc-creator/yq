@@ -23,24 +23,9 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
-from tools.latency_trend.report import BoundShare, LatencyReport, SweepPoint, aggregate_operators
+from cli.inference.reports.latency import BoundShare, LatencyReport, SweepPoint, aggregate_operators
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class SweepConfig:
-    model_id: str
-    batch_sizes: Sequence[int]
-    device: str = "TEST_DEVICE"
-    phase: str = "decode"
-    query_length: int = 1
-    context_length: int = 4096
-    tp_size: int = 1
-    quantize_linear: str = "DISABLED"
-    performance_model: str = "analytic"
-    top_k: int = 10
-    num_hidden_layers: int = 0
 
 
 @dataclass(frozen=True)
@@ -65,9 +50,7 @@ class StrategySpec:
             raise ValueError("strategy sizes must be positive integers")
         expected_devices = self.tp_size * self.pp_size * self.dp_size
         if self.num_devices != expected_devices:
-            raise ValueError(
-                f"num_devices must equal TP*PP*DP ({expected_devices}), got {self.num_devices}"
-            )
+            raise ValueError(f"num_devices must equal TP*PP*DP ({expected_devices}), got {self.num_devices}")
         if self.num_devices % self.ep_size != 0:
             raise ValueError("ep_size must divide num_devices")
         if self.tp_size % self.dcp_size != 0:
@@ -235,39 +218,6 @@ def sweep_loaded_runner(
     )
 
 
-def run_sweep(config: SweepConfig) -> LatencyReport:
-    """Load ``config.model_id`` once and resimulate each batch size."""
-    if config.phase not in {"decode", "prefill"}:
-        raise ValueError(f"phase must be decode or prefill, got {config.phase!r}")
-    batch_sizes = [int(size) for size in config.batch_sizes]
-    if not batch_sizes or any(size < 1 for size in batch_sizes):
-        raise ValueError("batch_sizes must be positive integers")
-
-    import tensor_cast.device_profiles  # noqa: F401  (registers built-in profiles)
-    from tensor_cast.core.model_runner import ModelRunner
-    from tensor_cast.core.quantization.datatypes import QuantizeLinearAction
-    from tensor_cast.core.user_config import UserInputConfig
-
-    quantize = QuantizeLinearAction(config.quantize_linear)
-    user_input = UserInputConfig(
-        device=config.device,
-        model_id=config.model_id,
-        num_queries=batch_sizes[0],
-        query_len=config.query_length,
-        context_length=config.context_length,
-        decode=config.phase == "decode",
-        tp_size=config.tp_size,
-        world_size=config.tp_size,
-        quantize_linear_action=quantize,
-        performance_model=config.performance_model,
-        do_compile=False,
-        num_hidden_layers_override=config.num_hidden_layers,
-    )
-    logger.info("Building %s once for %d batch sizes", user_input.model_id, len(batch_sizes))
-    runner = ModelRunner(user_input)
-    return sweep_loaded_runner(runner, user_input, batch_sizes, top_k=config.top_k)
-
-
 def _strategy_phase_report(
     *,
     model_id: str,
@@ -290,7 +240,9 @@ def _strategy_phase_report(
         device=device,
         model_id=model_id,
         num_queries=int(batches_per_rank[0]),
-        query_len=(strategy.num_mtp_tokens + 1) if phase == "decode" and strategy.num_mtp_tokens else (1 if phase == "decode" else input_length),
+        query_len=(strategy.num_mtp_tokens + 1)
+        if phase == "decode" and strategy.num_mtp_tokens
+        else (1 if phase == "decode" else input_length),
         context_length=input_length if phase == "decode" else 0,
         decode=phase == "decode",
         num_mtp_tokens=strategy.num_mtp_tokens if phase == "decode" else 0,

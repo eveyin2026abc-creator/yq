@@ -1120,10 +1120,10 @@ def parse_latency_batches(raw: str) -> list[int]:
     return sizes
 
 
-def latency_trend_report(params: dict[str, Any]) -> str | None:
+def strategy_report(params: dict[str, Any]) -> str | None:
     """Validate the legacy batch option and cross-field constraints of fixed-strategy reports."""
-    if len(set(params.get("device") or ())) > 1 and not (params.get("strategy") or params.get("strategy-file")):
-        return "Multiple devices require --strategy or --strategy-file"
+    if not (params.get("strategy") or params.get("strategy-file")):
+        return "Expected --strategy or --strategy-file"
     if params.get("num-queries") is None:
         try:
             params["num-queries"] = parse_latency_batches(params.get("batch-sizes", ""))

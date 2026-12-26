@@ -1,3 +1,19 @@
+# -------------------------------------------------------------------------
+# This file is part of the MindStudio project.
+# Copyright (c) 2026 Huawei Technologies Co.,Ltd.
+#
+# MindStudio is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#
+#          http://license.coscl.org.cn/MulanPSL2
+#
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+# -------------------------------------------------------------------------
+
 """Render fixed-strategy Batch/TTFT and Batch/ITL comparison reports."""
 
 from __future__ import annotations
@@ -8,7 +24,7 @@ import shlex
 from dataclasses import asdict
 from typing import Optional, Sequence
 
-from tools.latency_trend.sweep import StrategyLatencyPoint, StrategyLatencyReport
+from cli.inference.reports.sweep import StrategyLatencyPoint, StrategyLatencyReport
 
 
 COLORS = ("#111827", "#0f6e8c", "#c47b2b", "#1d7a46", "#6d5bd0", "#9f2d2d", "#3f7cac", "#7a4e8a")
@@ -48,20 +64,28 @@ def comparison_payload(reports: Sequence[StrategyLatencyReport]) -> dict:
             for metric in report.metrics:
                 prefill = metric == "ttft"
                 seconds = item.ttft_s if prefill else item.itl_s
-                points.append({
-                    "device": report.device, "strategy": item.strategy_name,
-                    "batch": item.batch_size, "rank_batch": item.batch_per_dp_rank,
-                    "phase": "prefill" if prefill else "decode",
-                    "latency": None if seconds is None else seconds * 1000,
-                    "memory": item.prefill_memory_available_gb if prefill else item.decode_memory_available_gb,
-                    "oom": item.prefill_oom if prefill else item.decode_oom,
-                    "error": item.error if seconds is None else None,
-                    "step": None if prefill or item.decode_step_s is None else item.decode_step_s * 1000,
-                    "tokens": None if prefill else item.average_tokens_per_step,
-                })
+                points.append(
+                    {
+                        "device": report.device,
+                        "strategy": item.strategy_name,
+                        "batch": item.batch_size,
+                        "rank_batch": item.batch_per_dp_rank,
+                        "phase": "prefill" if prefill else "decode",
+                        "latency": None if seconds is None else seconds * 1000,
+                        "memory": item.prefill_memory_available_gb if prefill else item.decode_memory_available_gb,
+                        "oom": item.prefill_oom if prefill else item.decode_oom,
+                        "error": item.error if seconds is None else None,
+                        "step": None if prefill or item.decode_step_s is None else item.decode_step_s * 1000,
+                        "tokens": None if prefill else item.average_tokens_per_step,
+                    }
+                )
     return {
-        "kind": "strategy", "model": first.model_id, "devices": [r.device for r in reports],
-        "command": first.command, "reports": [strategy_payload(r) for r in reports], "points": points,
+        "kind": "strategy",
+        "model": first.model_id,
+        "devices": [r.device for r in reports],
+        "command": first.command,
+        "reports": [strategy_payload(r) for r in reports],
+        "points": points,
         "limits": {"ttft": first.ttft_sla_ms, "itl": first.itl_sla_ms},
     }
 
@@ -95,20 +119,20 @@ def _trend_svg(report: StrategyLatencyReport, metric: str, title: str) -> str:
         sla_y = y_at(sla_ms)
         parts.append(
             f"<rect class='sla-timeout-region' x='{pad_l}' y='{pad_t}' width='{plot_w}' "
-            f"height='{max(sla_y-pad_t, 0):.1f}' fill='#b42318' fill-opacity='0.075'/>"
-            f"<line class='sla-line' x1='{pad_l}' y1='{sla_y:.1f}' x2='{width-pad_r}' y2='{sla_y:.1f}' "
+            f"height='{max(sla_y - pad_t, 0):.1f}' fill='#b42318' fill-opacity='0.075'/>"
+            f"<line class='sla-line' x1='{pad_l}' y1='{sla_y:.1f}' x2='{width - pad_r}' y2='{sla_y:.1f}' "
             "stroke='#b42318' stroke-width='1.5' stroke-dasharray='6 4'/>"
-            f"<text x='{width-pad_r-4}' y='{sla_y-6:.1f}' text-anchor='end' class='sla-label'>SLA {sla_ms:g} ms</text>"
+            f"<text x='{width - pad_r - 4}' y='{sla_y - 6:.1f}' text-anchor='end' class='sla-label'>SLA {sla_ms:g} ms</text>"
         )
     for step in range(5):
         value = y_max * step / 4
         y = y_at(value)
         parts.append(
-            f"<line x1='{pad_l}' y1='{y:.1f}' x2='{width-pad_r}' y2='{y:.1f}' stroke='#e5e7eb'/>"
-            f"<text x='{pad_l-8}' y='{y+4:.1f}' text-anchor='end' class='tick'>{value:.3g}</text>"
+            f"<line x1='{pad_l}' y1='{y:.1f}' x2='{width - pad_r}' y2='{y:.1f}' stroke='#e5e7eb'/>"
+            f"<text x='{pad_l - 8}' y='{y + 4:.1f}' text-anchor='end' class='tick'>{value:.3g}</text>"
         )
     for index, batch in enumerate(batches):
-        parts.append(f"<text x='{x_at(index):.1f}' y='{height-14}' text-anchor='middle' class='tick'>{batch}</text>")
+        parts.append(f"<text x='{x_at(index):.1f}' y='{height - 14}' text-anchor='middle' class='tick'>{batch}</text>")
 
     for series_index, strategy in enumerate(report.strategies):
         color = COLORS[series_index % len(COLORS)]
@@ -151,16 +175,19 @@ def _trend_svg(report: StrategyLatencyReport, metric: str, title: str) -> str:
             polyline = ""
         label = ""
         if last is not None:
-            label = f"<text x='{last[0]+7:.1f}' y='{last[1]+4:.1f}' fill='{color}' class='series-label'>{html.escape(strategy.name)}</text>"
+            label = f"<text x='{last[0] + 7:.1f}' y='{last[1] + 4:.1f}' fill='{color}' class='series-label'>{html.escape(strategy.name)}</text>"
         parts.append(
             f"<g class='strategy-series' data-strategy='{html.escape(strategy.name, quote=True)}'>"
-            + polyline + "".join(marks) + label + "</g>"
+            + polyline
+            + "".join(marks)
+            + label
+            + "</g>"
         )
     return (
         f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='{html.escape(title)} trend'>"
         + "".join(parts)
         + f"<text x='{pad_l}' y='16' class='axis'>{html.escape(title)} (ms)</text>"
-        + f"<text x='{pad_l + plot_w/2:.1f}' y='{height-1}' text-anchor='middle' class='axis'>Global Batch size</text>"
+        + f"<text x='{pad_l + plot_w / 2:.1f}' y='{height - 1}' text-anchor='middle' class='axis'>Global Batch size</text>"
         + "</svg>"
     )
 
@@ -199,10 +226,7 @@ def _table(report: StrategyLatencyReport) -> str:
         if report.itl_sla_ms is not None and point.itl_s is not None and point.itl_s * 1e3 > report.itl_sla_ms:
             states.append("ITL 超时")
         status = point.error or " / ".join(states) or "正常"
-        mtp_cells = (
-            f"<td>{step}</td><td>{point.average_tokens_per_step:.2f}</td>"
-            if show_mtp_details else ""
-        )
+        mtp_cells = f"<td>{step}</td><td>{point.average_tokens_per_step:.2f}</td>" if show_mtp_details else ""
         rows.append(
             f"<tr class='strategy-row' data-strategy='{html.escape(point.strategy_name, quote=True)}'>"
             f"<td>{html.escape(point.strategy_name)}</td><td>{strategy.tp_size}/{strategy.pp_size}/{strategy.dp_size}</td>"
@@ -210,6 +234,7 @@ def _table(report: StrategyLatencyReport) -> str:
             f"{mtp_cells}"
             f"<td class='{'bad' if status != '正常' else ''}'>{html.escape(status)}</td></tr>"
         )
+
     def header(label: str, description: str) -> str:
         return (
             f"<th><abbr title='{html.escape(description, quote=True)}' "
@@ -220,7 +245,8 @@ def _table(report: StrategyLatencyReport) -> str:
     mtp_headers = (
         header("Decode step ms", "一次 Decode/MTP 执行步骤的总时间。")
         + header("Token/step", "一次 Decode/MTP 步骤平均产出的 Token 数。")
-        if show_mtp_details else ""
+        if show_mtp_details
+        else ""
     )
     return (
         "<div class='table-wrap'><table><thead><tr>"
@@ -233,7 +259,8 @@ def _table(report: StrategyLatencyReport) -> str:
         + mtp_headers
         + header("状态", "显示正常、OOM、SLA 超时或执行错误。")
         + "</tr></thead><tbody>"
-        + "".join(rows) + "</tbody></table></div>"
+        + "".join(rows)
+        + "</tbody></table></div>"
     )
 
 
@@ -242,22 +269,49 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
     for strategy in report.strategies:
         batches = [str(batch // strategy.dp_size) for batch in report.batch_sizes if batch % strategy.dp_size == 0]
         common = [
-            "--num-queries", *batches, "--device", report.device,
-            "--num-devices", str(strategy.num_devices), "--tp-size", str(strategy.tp_size),
-            "--pp-size", str(strategy.pp_size), "--dp-size", str(strategy.dp_size),
-            "--ep-size", str(strategy.ep_size), "--dcp-size", str(strategy.dcp_size),
+            "--num-queries",
+            *batches,
+            "--device",
+            report.device,
+            "--num-devices",
+            str(strategy.num_devices),
+            "--tp-size",
+            str(strategy.tp_size),
+            "--pp-size",
+            str(strategy.pp_size),
+            "--dp-size",
+            str(strategy.dp_size),
+            "--ep-size",
+            str(strategy.ep_size),
+            "--dcp-size",
+            str(strategy.dcp_size),
         ]
         if "ttft" in report.metrics:
             args = [
-                "msmodeling", "inference", "text-generate", report.model_id,
-                *common, "--query-length", str(report.input_length), "--prefill",
-                "--html-file", f"{strategy.name.lower()}-prefill.html",
+                "msmodeling",
+                "inference",
+                "text-generate",
+                report.model_id,
+                *common,
+                "--query-length",
+                str(report.input_length),
+                "--prefill",
+                "--html-file",
+                f"{strategy.name.lower()}-prefill.html",
             ]
             commands.append((f"{strategy.name} · Prefill / TTFT", shlex.join(args)))
         if "itl" in report.metrics:
             args = [
-                "msmodeling", "inference", "text-generate", report.model_id,
-                *common, "--query-length", "1", "--context-length", str(report.input_length), "--decode",
+                "msmodeling",
+                "inference",
+                "text-generate",
+                report.model_id,
+                *common,
+                "--query-length",
+                "1",
+                "--context-length",
+                str(report.input_length),
+                "--decode",
             ]
             if strategy.num_mtp_tokens:
                 args.extend(["--speculative-method", "mtp", "--num-speculative-tokens", str(strategy.num_mtp_tokens)])
@@ -265,13 +319,12 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
             commands.append((f"{strategy.name} · Decode / ITL", shlex.join(args)))
     if not commands:
         return ""
-    content = "".join(
-        f"<h4>{html.escape(label)}</h4><pre>{html.escape(command)}</pre>" for label, command in commands
-    )
+    content = "".join(f"<h4>{html.escape(label)}</h4><pre>{html.escape(command)}</pre>" for label, command in commands)
     return (
         "<details class='base-commands'><summary>查看底层 text-generate 等价命令</summary>"
         "<p>多策略命令只负责组织扫描；每个数据点仍复用 text-generate 仿真链路。DP 时 --num-queries 为每个 DP rank 的 batch。</p>"
-        + content + "</details>"
+        + content
+        + "</details>"
     )
 
 
@@ -288,16 +341,24 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
     metric_tabs = ""
     if len(metrics) > 1:
         labels = {"ttft": "TTFT · Prefill", "itl": "ITL · Decode/MTP"}
-        metric_tabs = "<div class='metric-tabs'>" + "".join(
-            f"<button class='metric-tab{' on' if index == 0 else ''}' data-metric='{metric}'>{labels[metric]}</button>"
-            for index, metric in enumerate(metrics)
-        ) + "</div>"
+        metric_tabs = (
+            "<div class='metric-tabs'>"
+            + "".join(
+                f"<button class='metric-tab{' on' if index == 0 else ''}' data-metric='{metric}'>{labels[metric]}</button>"
+                for index, metric in enumerate(metrics)
+            )
+            + "</div>"
+        )
     panels = []
     for index, metric in enumerate(metrics):
         if metric == "ttft":
             title, note, field = "Batch size – TTFT", "Prefill 模型侧首 Token 前执行时间。", "ttft_s"
         else:
-            title, note, field = "Batch size – ITL", "Decode 与 MTP 完整 step 按平均产出 Token 数折算的单 Token 时延。", "itl_s"
+            title, note, field = (
+                "Batch size – ITL",
+                "Decode 与 MTP 完整 step 按平均产出 Token 数折算的单 Token 时延。",
+                "itl_s",
+            )
         panels.append(
             f"<section class='chart metric-panel' data-metric='{metric}'{' hidden' if index else ''}>"
             f"<h2>{title}</h2><p>{note}</p>{_trend_svg(report, field, metric.upper())}</section>"
