@@ -31,7 +31,9 @@ def _validated_html_path(output: str) -> Path:
     error = html_output_path(output)
     if error:
         raise ValueError(error)
-    return Path(output)
+    path = Path(output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def write_strategy_report(report: StrategyLatencyReport, output: str) -> tuple[Path, Path]:
@@ -46,7 +48,7 @@ def emit_report(report: StrategyLatencyReport, output: str, parser: argparse.Arg
     """Write both artifacts and print their paths once."""
     try:
         html_path, json_path = write_strategy_report(report, output)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(f"Wrote {html_path}")
     print(f"Wrote {json_path}")

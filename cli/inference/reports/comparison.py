@@ -31,26 +31,12 @@ from serving_cast.service.device_comparison import write_comparison
 
 
 def _strategy_from_mapping(values: dict, *, default_name: str | None = None) -> StrategySpec:
-    aliases = {
-        "tp": "tp_size",
-        "pp": "pp_size",
-        "dp": "dp_size",
-        "ep": "ep_size",
-        "dcp": "dcp_size",
-        "devices": "num_devices",
-        "mtp": "num_mtp_tokens",
-        "accept": "acceptance_length",
-        "tp-size": "tp_size",
-        "pp-size": "pp_size",
-        "dp-size": "dp_size",
-        "ep-size": "ep_size",
-        "dcp-size": "dcp_size",
-        "num-devices": "num_devices",
-        "num-mtp-tokens": "num_mtp_tokens",
-        "acceptance-length": "acceptance_length",
-    }
-    normalized = {aliases.get(key, key): value for key, value in values.items()}
+    aliases = {key: f"{key}_size" for key in ("tp", "pp", "dp", "ep", "dcp")}
+    aliases.update(devices="num_devices", mtp="num_mtp_tokens", accept="acceptance_length")
+    normalized = {aliases.get(key, key.replace("-", "_")): value for key, value in values.items()}
     name = str(normalized.pop("name", default_name or "")).strip()
+    if any(not isinstance(v, (str, int, float)) for v in normalized.values()):
+        raise argparse.ArgumentTypeError("strategy values must be numeric")
     tp = int(normalized.get("tp_size", 1))
     pp = int(normalized.get("pp_size", 1))
     dp = int(normalized.get("dp_size", 1))
@@ -71,16 +57,7 @@ def _strategy_from_mapping(values: dict, *, default_name: str | None = None) -> 
         if mtp:
             parts.append(f"MTP{mtp}")
         name = "-".join(parts)
-    allowed = {
-        "num_devices",
-        "tp_size",
-        "pp_size",
-        "dp_size",
-        "ep_size",
-        "dcp_size",
-        "num_mtp_tokens",
-        "acceptance_length",
-    }
+    allowed = set(aliases.values())
     unknown = sorted(set(normalized) - allowed)
     if unknown:
         raise argparse.ArgumentTypeError(f"unknown strategy fields: {', '.join(unknown)}")
@@ -114,11 +91,16 @@ def _load_strategy_file(path: str) -> list[StrategySpec]:
             import yaml
         except ImportError as exc:  # pragma: no cover - depends on optional environment
             raise argparse.ArgumentTypeError("YAML strategy files require PyYAML; use JSON instead") from exc
-        payload = yaml.safe_load(text)
+        try:
+            payload = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from exc
     raw_items = payload.get("strategies") if isinstance(payload, dict) else payload
     if not isinstance(raw_items, list):
         raise argparse.ArgumentTypeError("strategy file must contain a 'strategies' list")
-    return [_strategy_from_mapping(dict(item)) for item in raw_items]
+    if not all(isinstance(item, dict) and all(isinstance(k, str) for k in item) for item in raw_items):
+        raise argparse.ArgumentTypeError("each strategy must be an object with string keys")
+    return [_strategy_from_mapping(item) for item in raw_items]
 
 
 def strategies_from_args(args: argparse.Namespace) -> list[StrategySpec]:
@@ -128,6 +110,8 @@ def strategies_from_args(args: argparse.Namespace) -> list[StrategySpec]:
         if not file_items:
             raise argparse.ArgumentTypeError("strategy file must contain at least one strategy")
         strategies.extend(file_items)
+    if not strategies:
+        raise argparse.ArgumentTypeError("at least one strategy is required")
     names = [item.name for item in strategies]
     if len(names) != len(set(names)):
         raise argparse.ArgumentTypeError("strategy names must be unique")
@@ -139,8 +123,12 @@ def run_strategy_report(args: argparse.Namespace, command: str, parser: argparse
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         strategies = strategies_from_args(args)
+        return _export(args, command, parser, strategies)
     except (OSError, ValueError, argparse.ArgumentTypeError) as exc:
         parser.error(str(exc))
+
+
+def _export(args, command, parser, strategies):
     devices = list(dict.fromkeys(args.device or ["TEST_DEVICE"]))
     options = dict(
         model_id=args.model_id,

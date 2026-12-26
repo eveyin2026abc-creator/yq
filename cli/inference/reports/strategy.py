@@ -197,30 +197,14 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
     commands = []
     for strategy in report.strategies:
         batches = [str(batch // strategy.dp_size) for batch in report.batch_sizes if batch % strategy.dp_size == 0]
-        common = [
-            "--num-queries",
-            *batches,
-            "--device",
-            report.device,
-            "--num-devices",
-            str(strategy.num_devices),
-            "--tp-size",
-            str(strategy.tp_size),
-            "--pp-size",
-            str(strategy.pp_size),
-            "--dp-size",
-            str(strategy.dp_size),
-            "--ep-size",
-            str(strategy.ep_size),
-            "--dcp-size",
-            str(strategy.dcp_size),
-        ]
+        if not batches:
+            continue
+        common = ["msmodeling", "inference", "text-generate", report.model_id, "--num-queries", *batches]
+        common.extend(["--device", report.device, "--num-devices", str(strategy.num_devices)])
+        for axis in ("tp", "pp", "dp", "ep", "dcp"):
+            common.extend([f"--{axis}-size", str(getattr(strategy, f"{axis}_size"))])
         if "ttft" in report.metrics:
             args = [
-                "msmodeling",
-                "inference",
-                "text-generate",
-                report.model_id,
                 *common,
                 "--query-length",
                 str(report.input_length),
@@ -231,10 +215,6 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
             commands.append((f"{strategy.name} · Prefill / TTFT", shlex.join(args)))
         if "itl" in report.metrics:
             args = [
-                "msmodeling",
-                "inference",
-                "text-generate",
-                report.model_id,
                 *common,
                 "--query-length",
                 "1",

@@ -289,12 +289,13 @@ def test_large_strategy_table_collapses_and_keeps_every_latency() -> None:
 def test_strategy_export_from_inline_and_file(monkeypatch, tmp_path):
     import argparse
     import json
+    import pytest
 
     from cli.inference.reports import comparison
 
     source = tmp_path / "strategies.json"
     source.write_text('[{"tp": 2, "ep": 2}]', encoding="utf-8")
-    output = tmp_path / "report.html"
+    output = tmp_path / "nested" / "report.html"
     args = argparse.Namespace(
         strategy=["tp=1"],
         strategy_file=str(source),
@@ -320,3 +321,28 @@ def test_strategy_export_from_inline_and_file(monkeypatch, tmp_path):
     data = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
     assert [s["tp_size"] for s in data["strategies"]] == [1, 2]
     assert "TP2" in output.read_text(encoding="utf-8")
+
+    args.output = str(source / "blocked.html")
+    with pytest.raises(SystemExit) as error:
+        comparison.run_strategy_report(args, "example", argparse.ArgumentParser())
+    assert error.value.code == 2
+    args.output = str(output)
+    args.device = ["A", "B"]
+    monkeypatch.setattr(comparison, "check_device_targets", lambda targets, logger: targets.device)
+    assert comparison.run_strategy_report(args, "example", argparse.ArgumentParser()) == 0
+    assert json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))["devices"] == args.device
+    for name, content in [("bad.json", "[null]"), ("bad.yaml", "strategies: [")]:
+        path = tmp_path / name
+        path.write_text(content, encoding="utf-8")
+        args.strategy_file = str(path)
+        with pytest.raises(SystemExit) as error:
+            comparison.run_strategy_report(args, "example", argparse.ArgumentParser())
+        assert error.value.code == 2
+
+
+def test_no_per_rank_batch_omits_command():
+    report = run_strategy_comparison(
+        model_id="MODEL", input_length=128, batch_sizes=[1], strategies=[StrategySpec("DP2", num_devices=2, dp_size=2)]
+    )
+    assert "not divisible" in report.points[0].error
+    assert "--num-queries" not in render_strategy_html(report)
