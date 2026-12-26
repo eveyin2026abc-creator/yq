@@ -437,6 +437,24 @@ def test_aggregate_runtime_shapes_and_components():
     assert second.calls == 1
 
 
+def test_preview_reports_bound_port_and_closes_on_interrupt(monkeypatch, tmp_path, capsys):
+    from unittest.mock import Mock
+
+    from cli.inference import text_generate
+
+    server = Mock(server_address=("0.0.0.0", 8123))
+    server.serve_forever.side_effect = KeyboardInterrupt
+    factory = Mock(return_value=server)
+    monkeypatch.setattr(text_generate, "_html_server", factory)
+    text_generate._serve_html_directory(tmp_path, "0.0.0.0", 0, "report.html")
+    factory.assert_called_once_with(tmp_path, "0.0.0.0", 0)
+    server.serve_forever.assert_called_once_with()
+    server.server_close.assert_called_once_with()
+    output = capsys.readouterr().out
+    assert "http://localhost:8123/report.html" in output
+    assert "Stopped HTML server" in output
+
+
 def test_network_summary_skips_oom_without_dropping_samples():
     from cli.inference.reports.latency import report_payload
 

@@ -835,32 +835,11 @@ def _operator_series(points: Sequence[SweepPoint], name: str) -> list[_OperatorV
     return series
 
 
-def _share_sentence(series: Sequence[_OperatorView]) -> str:
-    present = [sample for sample in series if sample.network_share is not None]
-    if not present:
-        return ""
-    first, last = present[0], present[-1]
-    if first.batch_size == last.batch_size:
-        return f" 占整网 {first.network_share:.1f}%。"
-    return (
-        f" 占整网从 batch {first.batch_size} 的 {first.network_share:.1f}%"
-        f" 到 batch {last.batch_size} 的 {last.network_share:.1f}%。"
-    )
-
-
 def _download_name(report: LatencyReport) -> str:
     stem = report.model_id.replace("\\", "/").rstrip("/").split("/")[-1] or "latency-trend"
     cleaned = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in stem).strip("-")
     phase = report.phase if report.phase in {"decode", "prefill"} else "report"
     return f"{cleaned or 'latency-trend'}-{phase}.html"
-
-
-def _meta_line(report: LatencyReport) -> str:
-    return (
-        f"{report.model_id} · {report.device} · {report.phase} · "
-        f"query={report.query_length} context={report.context_length} · "
-        f"TP={report.tp_size} · quant={report.quantize_linear} · {report.performance_model}"
-    )
 
 
 def _display_model_name(model_id: str) -> str:
