@@ -187,3 +187,30 @@ def test_operator_selection_keeps_ten_percent_share_or_top_ten() -> None:
     selected = report.top_operators()
     assert "spike" in selected
     assert len(selected) >= 10
+
+
+def test_aggregate_runtime_shapes_and_components():
+    from types import SimpleNamespace
+
+    import torch
+
+    from cli.inference.reports.latency import aggregate_operators
+    from tensor_cast.performance_model.base import PerformanceModel
+
+    def event(name, *args):
+        result = PerformanceModel.Result(0.002, {"memory_access_time_s": 0.002})
+        info = SimpleNamespace(func=name, args=args)
+        return SimpleNamespace(perf_results={"analytic": result}, op_invoke_info=info)
+
+    cache = torch.empty(8, 2, 1, 4)
+    attention = event("attention", torch.empty(6, 4), cache, cache, torch.empty(3))
+    experts = event("grouped", [torch.empty(2, 4), torch.empty(3, 4)])
+    samples = aggregate_operators([attention, experts, attention], "analytic", batch_size=2)
+    assert len(samples) == 2
+    first, second = samples[0], samples[1]
+    assert first.input_shapes == "[B*3, 4], [cache, 2, 1, 4], [cache, 2, 1, 4], [B]"
+    assert first.calls == 2
+    assert first.latency_s == 0.002
+    assert first.share == BoundShare.from_mapping({MEMORY_BOUND: 0.004})
+    assert second.input_shapes == "2x[tokens, 4]"
+    assert second.calls == 1
