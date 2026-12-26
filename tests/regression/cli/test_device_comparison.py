@@ -54,9 +54,66 @@ def test_optimizer_line_control_preserves_sparse_samples():
         dict(device="A", phase="decode", strategy="TP2", batch=b, latency=ms, throughput=tps)
         for b, ms, tps in [(2, 5, 400), (8, 4, 2000)]
     ]
-    payload = dict(kind="optimizer", devices=["A"], points=points)
+    payload = dict(
+        kind="optimizer",
+        model="Qwen",
+        devices=["A"],
+        points=points,
+        phases=["decode"],
+        limits={"tpot": 5},
+        command="msmodeling inference throughput-optimizer Qwen",
+    )
     page = render_comparison(payload)
     assert 'type="checkbox" id="connect" checked' in page
     assert "显示连线" in page
     embedded = page.split('id="report-data">', 1)[1].split("</script>", 1)[0]
     assert json.loads(embedded) == payload
+
+
+def test_disagg_skips_missing_config_and_bad_summary(caplog):
+    args = SimpleNamespace(enable_optimize_prefill_decode_ratio=False, disagg=True)
+    frame = pd.DataFrame([dict(parallel="TP1", concurrency=2, tpot=5, **{"token/s": 400, "memory_left_gb": 1})])
+    config = SimpleNamespace(ttft_limits=None, tpot_limits=10)
+    results = [
+        SimpleNamespace(get_summary_df=lambda: frame),
+        SimpleNamespace(get_summary_df=lambda: frame.drop(columns="parallel"), data_config=config),
+        SimpleNamespace(get_summary_df=lambda: frame, data_config=config),
+    ]
+    assert list(_scatter_rows(results, args, "A")) == [
+        dict(device="A", phase="decode", strategy="TP1", batch=2, latency=5, throughput=400)
+    ]
+    assert "Skipping scatter data for A" in caplog.text
+
+
+@pytest.mark.parametrize("error", [OSError("cannot write"), ValueError("invalid data")])
+def test_cli_reports_html_write_failure(monkeypatch, caplog, error):
+    from cli.inference import throughput_optimizer as cli
+    from serving_cast.service import device_comparison
+
+    args = SimpleNamespace(
+        compilation_config=[],
+        input_length=1024,
+        num_mtp_token_sizes=[],
+        num_mtp_tokens=0,
+        mtp_acceptance_rate=[],
+        enable_optimize_prefill_decode_ratio=False,
+        disagg=False,
+        html_file="result.html",
+        model_id="Qwen",
+        ttft_limits=None,
+        tpot_limits=None,
+    )
+    monkeypatch.setattr(cli, "arg_parse", lambda: args)
+    monkeypatch.setattr(cli, "configure_logging", lambda level: None)
+    monkeypatch.setattr(cli, "apply_compilation_config", lambda config: None)
+    monkeypatch.setattr(cli, "check_device_targets", lambda *_: ["A", "B"])
+    monkeypatch.setattr(cli, "run_multi_device_loop", lambda *a, **kw: SimpleNamespace(scatter=[]))
+    monkeypatch.setattr(cli, "render_cross_hardware_summary", lambda *a, **kw: None)
+
+    def fail_write(*_):
+        raise error
+
+    monkeypatch.setattr(device_comparison, "write_comparison", fail_write)
+    assert cli.main() == 1
+    assert "result.html" in caplog.text
+    assert str(error) in caplog.text

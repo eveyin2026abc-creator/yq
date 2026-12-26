@@ -624,22 +624,32 @@ class MultiDeviceComparisonRows:
 def _scatter_rows(results, args, device):
     """Reuse the terminal plot's memory filter without applying additional SLO cutoffs."""
     for result in results:
-        frame = result.get_summary_df()
-        if frame is None or frame.empty:
-            continue
-        phase = "mixed"
-        if args.enable_optimize_prefill_decode_ratio:
-            frame = _pd_tps_curve_df(frame)
-            phase = "ratio"
-        elif args.disagg:
-            config = result.data_config
-            if (config.ttft_limits is None) == (config.tpot_limits is None):
+        try:
+            frame = result.get_summary_df()
+            if frame is None or frame.empty:
                 continue
-            phase = "prefill" if config.ttft_limits is not None else "decode"
-        latency = "ttft" if phase == "prefill" else "tpot"
-        frame = _prepare_latency_curve_df(frame, latency_col=latency, missing_message="Missing scatter data")
+            phase = "mixed"
+            if args.enable_optimize_prefill_decode_ratio:
+                frame = _pd_tps_curve_df(frame)
+                phase = "ratio"
+            elif args.disagg:
+                config = getattr(result, "data_config", None)
+                prefill = getattr(config, "ttft_limits", None) is not None
+                decode = getattr(config, "tpot_limits", None) is not None
+                if prefill == decode:
+                    continue
+                phase = "prefill" if prefill else "decode"
+            latency = "ttft" if phase == "prefill" else "tpot"
+            frame = _prepare_latency_curve_df(frame, latency_col=latency, missing_message="Missing scatter data")
+        except ValueError as exc:
+            logger.warning("Skipping scatter data for %s: %s", device, exc)
+            continue
         for row in frame.to_dict("records"):
-            x, y, ms = map(float, (row["concurrency"], row["token/s"], row[latency]))
+            try:
+                x, y, ms = map(float, (row["concurrency"], row["token/s"], row[latency]))
+            except (TypeError, ValueError) as exc:
+                logger.warning("Skipping invalid scatter point for %s: %s", device, exc)
+                continue
             if not all(map(math.isfinite, (x, y, ms))):
                 continue
             yield {

@@ -86,7 +86,11 @@ const marker=s=>markers[strategies.indexOf(s)%markers.length];
 const fmt=(v,d=3)=>v==null?"—":v.toLocaleString("en-US",{maximumFractionDigits:d});
 const show=new Set(devices),active=new Set(strategies);
 let phase=phases.includes("prefill")?"prefill":phases[0]||"decode",mode=0,selected=null,page=0,visible=[],valid=[];
-const size=80, metric=()=>phase==="prefill"?"ttft":opt?"tpot":"itl", limit=()=>data.limits[metric()];
+const size=80, metric=()=>phase==="prefill"?"ttft":opt?"tpot":"itl";
+function limit(){
+ const value=data.limits?.[metric()];
+ return Number.isFinite(value)&&value>0?value:null;
+}
 const unit=()=>phase==="prefill"?"ms":"ms/token", short=()=>metric().toUpperCase();
 const model=data.model.split(/[\\/]/).filter(Boolean).pop();
 $("title").textContent=model.replace(/^qwen(\d+)/i,"Qwen$1").replace(/(\d)_(\d+)b$/,"$1.$2B").replaceAll("_"," ")+" · 多设备"+(opt?"吞吐对比":"时延对比");
@@ -117,7 +121,9 @@ function filters(id,keys,set){
 function status(p){
  if(p.oom)return "显存不足";
  if(!Number.isFinite(p.latency))return p.error||"无有效数据";
- return limit()!=null&&p.latency>limit()?short()+" 超时":limit()!=null?"达标":"正常";
+ const sla=limit();
+ if(sla===null)return "正常";
+ return p.latency>sla?short()+" 超时":"达标";
 }
 function read(p){
  const el=$("readout");el.replaceChildren();
@@ -175,7 +181,7 @@ function draw(){
  const batches=unique(visible.map(p=>p.batch)).sort((a,b)=>a-b);
  const x0=w<480?52:75,x1=w-22,y0=32,y1=h-53;
  const max=f=>valid.reduce((m,p)=>Math.max(m,f(p)),0)||1;
- const withLimit=v=>sla>0&&sla<=v*1.25?Math.max(v,sla):v;
+ const withLimit=v=>sla!==null&&sla<=v*1.25?Math.max(v,sla):v;
  const count=Math.max(2,Math.floor((x1-x0)/73));
  const maxX=byTime?withLimit(max(xval)):max(xval);
  const xstep=byTime?maxX/count:2**Math.max(0,Math.ceil(Math.log2(maxX/count)));
@@ -201,7 +207,7 @@ function draw(){
   if(i!==ticks.length-1&&(i%stride||i+stride>ticks.length-1))return;
   line(x(v),y0,x(v),y1);label(x(v),y1+21,opt?tick(v):fmt(v))
  });
- if(sla>0&&((byTime&&sla<xmax)||(!opt&&sla<ymax))){
+ if(sla!==null&&((byTime&&sla<xmax)||(!opt&&sla<ymax))){
   const a=byTime?x(sla):x0,b=byTime?y1:y(sla);
   svg("rect",{x:a,y:y0,width:x1-a,height:b-y0,fill:"#e65342","fill-opacity":.08});
   svg("line",{x1:a,y1:byTime?y0:b,x2:byTime?a:x1,y2:b,stroke:"#c44437","stroke-dasharray":"5 4"});
@@ -230,7 +236,7 @@ function draw(){
   const desc=title.join(" · ");
   const point=svg("path",{class:"point",tabindex:0,role:"button","aria-label":desc,
    transform:"translate("+px+" "+py+")",d:marker(p.strategy),fill:color(p.device),
-   stroke:sla!=null&&p.latency>sla?"#cb4638":"white","stroke-width":1.5});
+   stroke:sla!==null&&p.latency>sla?"#cb4638":"white","stroke-width":1.5});
   const info=document.createElementNS(chart.namespaceURI,"title");info.textContent=desc;point.append(info);
   point.onmouseenter=point.onfocus=()=>read(p);
   point.onmouseleave=point.onblur=()=>read(selected);
@@ -254,7 +260,7 @@ function update(){
  $("chart").setAttribute("aria-label",name);
  $("guide").textContent=(opt?(mode?"越靠左上，时延越低、吞吐越高。":"同一并发下，点越高，吞吐越大。"):
   "同一批次下，点越低，"+(phase==="prefill"?"首 Token 时延":"平均每 Token 时延")+"越短。")+
-  (limit()!=null?"  SLA ≤ "+fmt(limit())+" "+unit():"");
+  (limit()!==null?"  SLA ≤ "+fmt(limit())+" "+unit():"");
  filters("devices",devices,show);filters("strategies",strategies,active);
  table();read(null);draw()
 }

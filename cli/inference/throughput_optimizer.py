@@ -468,18 +468,22 @@ def main():
                 phases.append("prefill")
             if args.tpot_limits is not None:
                 phases.append("decode")
-        write_comparison(
-            output,
-            {
-                "phases": phases,
-                "kind": "optimizer",
-                "model": args.model_id,
-                "devices": device_targets,
-                "command": ["msmodeling", "inference", "throughput-optimizer", *sys.argv[1:]],
-                "points": hw_rows.scatter,
-                "limits": {"ttft": args.ttft_limits or None, "tpot": args.tpot_limits or None},
-            },
-        )
+        try:
+            write_comparison(
+                output,
+                {
+                    "phases": phases,
+                    "kind": "optimizer",
+                    "model": args.model_id,
+                    "devices": device_targets,
+                    "command": ["msmodeling", "inference", "throughput-optimizer", *sys.argv[1:]],
+                    "points": hw_rows.scatter,
+                    "limits": {"ttft": args.ttft_limits or None, "tpot": args.tpot_limits or None},
+                },
+            )
+        except (OSError, ValueError) as exc:
+            logger.error("Failed to write HTML comparison report to %s: %s", output, exc)
+            return 1
 
     end_time = time.time()
     elapsed_time = end_time - start_time
