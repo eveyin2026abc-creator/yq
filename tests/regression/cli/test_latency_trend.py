@@ -32,6 +32,8 @@ from cli.inference.reports.latency import (
     OperatorSample,
     SweepPoint,
     render_html,
+    report_from_payload,
+    report_payload,
 )
 from cli.inference.reports.sweep import point_from_runtime, sweep_loaded_runner
 
@@ -150,6 +152,23 @@ def test_network_chart_marks_out_of_memory() -> None:
     assert "class='oom first-oom-label'>OOM</text>" in page
     assert "batch 16 显存不足" in page
     assert "可用显存 -1.50 GB" in page
+
+
+def test_frontier_preserves_device_count_and_speculative_step_metadata() -> None:
+    report = _report()
+    original = report_payload(report)
+    assert report_from_payload(original).num_devices is None
+    report.num_devices = 8
+    report.average_tokens_per_step = 2.5
+    payload = report_payload(report)
+    assert payload["points"] == original["points"]
+    restored = report_from_payload(payload)
+    assert restored.num_devices == 8
+    assert restored.average_tokens_per_step == 2.5
+    page = render_html(restored)
+    assert page.index('id="frontier"') < page.index("id='network-readout'")
+    assert 'id="pf-x"' in page and 'id="pf-y"' in page
+    assert "<script src" not in page
 
 
 def test_html_marks_the_bound_change_and_top_operators() -> None:

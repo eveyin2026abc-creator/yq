@@ -108,3 +108,16 @@ def test_report_embeds_untrusted_text_as_data():
     assert "__REPORT__" not in html
     assert "<script src" not in html
     assert json.loads(html.split('id="report-data">', 1)[1].split("</script>", 1)[0])["model"] == injected
+
+
+def test_optimizer_line_control_preserves_sparse_samples():
+    points = [
+        dict(device="A", phase="decode", strategy="TP2", batch=b, latency=ms, throughput=tps)
+        for b, ms, tps in [(2, 5, 400), (8, 4, 2000)]
+    ]
+    payload = dict(kind="optimizer", devices=["A"], points=points)
+    page = render_comparison(payload)
+    assert 'type="checkbox" id="connect" checked' in page
+    assert "显示连线" in page
+    embedded = page.split('id="report-data">', 1)[1].split("</script>", 1)[0]
+    assert json.loads(embedded) == payload

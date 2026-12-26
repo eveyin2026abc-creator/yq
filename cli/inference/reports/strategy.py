@@ -22,8 +22,9 @@ import html
 import json
 import shlex
 from dataclasses import asdict
-from typing import Optional, Sequence
+from typing import Sequence
 
+from cli.inference.reports.frontier import FRONTIER_PANEL, FRONTIER_SCRIPT, FRONTIER_STYLE
 from cli.inference.reports.sweep import StrategyLatencyPoint, StrategyLatencyReport
 
 
@@ -95,66 +96,34 @@ def _point_map(report: StrategyLatencyReport, strategy_name: str) -> dict[int, S
 
 
 def _trend_svg(report: StrategyLatencyReport, metric: str, title: str) -> str:
-    width, height = 980, 370
-    pad_l, pad_r, pad_t, pad_b = 62, 150, 28, 42
-    plot_w, plot_h = width - pad_l - pad_r, height - pad_t - pad_b
     batches = list(report.batch_sizes)
-    values = []
-    for point in report.points:
-        value = getattr(point, metric)
-        if value is not None:
-            values.append(value * 1e3)
     sla_ms = report.ttft_sla_ms if metric == "ttft_s" else report.itl_sla_ms
-    domain_max = max(values + ([sla_ms] if sla_ms is not None else []), default=1.0)
-    y_max = domain_max * 1.12 if domain_max > 0 else 1.0
-
-    def x_at(index: int) -> float:
-        return pad_l + plot_w / 2 if len(batches) == 1 else pad_l + plot_w * index / (len(batches) - 1)
-
-    def y_at(value: float) -> float:
-        return pad_t + plot_h * (1 - value / y_max)
-
-    parts: list[str] = []
+    parts = ["<g class='metric-grid'></g>"]
     if sla_ms is not None:
-        sla_y = y_at(sla_ms)
         parts.append(
-            f"<rect class='sla-timeout-region' x='{pad_l}' y='{pad_t}' width='{plot_w}' "
-            f"height='{max(sla_y - pad_t, 0):.1f}' fill='#b42318' fill-opacity='0.075'/>"
-            f"<line class='sla-line' x1='{pad_l}' y1='{sla_y:.1f}' x2='{width - pad_r}' y2='{sla_y:.1f}' "
-            "stroke='#b42318' stroke-width='1.5' stroke-dasharray='6 4'/>"
-            f"<text x='{width - pad_r - 4}' y='{sla_y - 6:.1f}' text-anchor='end' class='sla-label'>SLA {sla_ms:g} ms</text>"
+            "<g class='sla-overlay' hidden>"
+            "<rect class='sla-timeout-region' fill='#b42318' fill-opacity='0.075'/>"
+            "<line class='sla-line' stroke='#b42318' stroke-dasharray='6 4'/>"
+            f"<text class='sla-label' text-anchor='end'>SLA {sla_ms:g} ms</text></g>"
         )
-    for step in range(5):
-        value = y_max * step / 4
-        y = y_at(value)
-        parts.append(
-            f"<line x1='{pad_l}' y1='{y:.1f}' x2='{width - pad_r}' y2='{y:.1f}' stroke='#e5e7eb'/>"
-            f"<text x='{pad_l - 8}' y='{y + 4:.1f}' text-anchor='end' class='tick'>{value:.3g}</text>"
-        )
-    for index, batch in enumerate(batches):
-        parts.append(f"<text x='{x_at(index):.1f}' y='{height - 14}' text-anchor='middle' class='tick'>{batch}</text>")
-
     for series_index, strategy in enumerate(report.strategies):
         color = COLORS[series_index % len(COLORS)]
         by_batch = _point_map(report, strategy.name)
-        coords: list[str] = []
         marks: list[str] = []
-        last: Optional[tuple[float, float]] = None
         for index, batch in enumerate(batches):
             point = by_batch.get(batch)
             raw = None if point is None else getattr(point, metric)
             if raw is None:
                 continue
             value = raw * 1e3
-            x, y = x_at(index), y_at(value)
-            coords.append(f"{x:.1f},{y:.1f}")
-            last = (x, y)
             oom = point.prefill_oom if metric == "ttft_s" else point.decode_oom
             memory = point.prefill_memory_available_gb if metric == "ttft_s" else point.decode_memory_available_gb
             memory_text = "—" if memory is None else f"{memory:.2f} GB"
             tip = (
-                f"{strategy.name} · global batch {batch} · per-DP batch {point.batch_per_dp_rank} · "
-                f"{title} {value:.3f} ms · 可用显存 {memory_text}" + (" · OOM" if oom else "")
+                f"{strategy.name} · Global Batch {batch} · "
+                + (f"Per-DP Batch {point.batch_per_dp_rank} · " if strategy.dp_size > 1 else "")
+                + f"{title} {value:.3f} ms · 可用显存 {memory_text}"
+                + (" · OOM" if oom else "")
             )
             if metric == "itl_s" and point.decode_step_s is not None and point.average_tokens_per_step > 1:
                 tip += (
@@ -164,31 +133,20 @@ def _trend_svg(report: StrategyLatencyReport, metric: str, title: str) -> str:
             if sla_ms is not None and value > sla_ms:
                 tip += " · 超过 SLA"
             marks.append(
-                f"<g class='metric-point' tabindex='0' data-tip='{html.escape(tip, quote=True)}'>"
-                f"<circle cx='{x:.1f}' cy='{y:.1f}' r='8' fill='transparent'/>"
-                f"<circle cx='{x:.1f}' cy='{y:.1f}' r='4.5' fill='{'#b42318' if oom else color}' stroke='#fff'/><title>{html.escape(tip)}</title></g>"
+                f"<g class='metric-point' tabindex='0' role='button' data-index='{index}' data-ms='{value}' "
+                f"data-tip='{html.escape(tip, quote=True)}' aria-label='{html.escape(tip, quote=True)}'>"
+                "<circle r='8' fill='transparent'/>"
+                f"<circle r='4.6' fill='{'#b42318' if oom else color}' stroke='#fff' stroke-width='1.4'/>"
+                f"<title>{html.escape(tip)}</title></g>"
             )
-        polyline = ""
-        if len(coords) >= 2:
-            polyline = f"<polyline fill='none' stroke='{color}' stroke-width='2.2' points='{' '.join(coords)}'/>"
-        elif len(coords) == 1:
-            polyline = ""
-        label = ""
-        if last is not None:
-            label = f"<text x='{last[0] + 7:.1f}' y='{last[1] + 4:.1f}' fill='{color}' class='series-label'>{html.escape(strategy.name)}</text>"
         parts.append(
-            f"<g class='strategy-series' data-strategy='{html.escape(strategy.name, quote=True)}'>"
-            + polyline
-            + "".join(marks)
-            + label
-            + "</g>"
+            f"<g class='strategy-series' data-strategy='{html.escape(strategy.name, quote=True)}' data-color='{color}'>"
+            f"<path fill='none' stroke='{color}' stroke-width='2.3' stroke-linejoin='round'/>" + "".join(marks) + "</g>"
         )
     return (
-        f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='{html.escape(title)} trend'>"
+        f"<svg role='group' aria-label='{html.escape(title)} trend' data-sla='{sla_ms or 0}'>"
         + "".join(parts)
-        + f"<text x='{pad_l}' y='16' class='axis'>{html.escape(title)} (ms)</text>"
-        + f"<text x='{pad_l + plot_w / 2:.1f}' y='{height - 1}' text-anchor='middle' class='axis'>Global Batch size</text>"
-        + "</svg>"
+        + "<g class='metric-tags'></g></svg>"
     )
 
 
@@ -207,60 +165,86 @@ def _strategy_filters(report: StrategyLatencyReport) -> str:
     return "<aside class='strategy-filters'><h3>切分策略</h3>" + "".join(rows) + "</aside>"
 
 
+def _metric_value(seconds: float | None, oom: bool, limit: float | None, name: str) -> str:
+    ms = None if seconds is None else seconds * 1e3
+    value = "—" if ms is None else f"{ms:.3f}"
+    issues = ["OOM"] if oom else []
+    if limit is not None and ms is not None and ms > limit:
+        issues.append(f"{name} 超时")
+    return value + (f"<small class='bad'>{' · '.join(issues)}</small>" if issues else "")
+
+
 def _table(report: StrategyLatencyReport) -> str:
-    rows = []
-    specs = {item.name: item for item in report.strategies}
-    show_mtp_details = any(item.num_mtp_tokens for item in report.strategies) or any(
-        abs(point.average_tokens_per_step - 1.0) > 1e-9 for point in report.points
-    )
-    for point in report.points:
-        strategy = specs[point.strategy_name]
-        ttft = "—" if point.ttft_s is None else f"{point.ttft_s * 1e3:.3f}"
-        itl = "—" if point.itl_s is None else f"{point.itl_s * 1e3:.3f}"
-        step = "—" if point.decode_step_s is None else f"{point.decode_step_s * 1e3:.3f}"
-        states = []
-        if point.prefill_oom or point.decode_oom:
-            states.append("OOM")
-        if report.ttft_sla_ms is not None and point.ttft_s is not None and point.ttft_s * 1e3 > report.ttft_sla_ms:
-            states.append("TTFT 超时")
-        if report.itl_sla_ms is not None and point.itl_s is not None and point.itl_s * 1e3 > report.itl_sla_ms:
-            states.append("ITL 超时")
-        status = point.error or " / ".join(states) or "正常"
-        mtp_cells = f"<td>{step}</td><td>{point.average_tokens_per_step:.2f}</td>" if show_mtp_details else ""
-        rows.append(
-            f"<tr class='strategy-row' data-strategy='{html.escape(point.strategy_name, quote=True)}'>"
-            f"<td>{html.escape(point.strategy_name)}</td><td>{strategy.tp_size}/{strategy.pp_size}/{strategy.dp_size}</td>"
-            f"<td>{point.batch_size}</td><td>{point.batch_per_dp_rank or '—'}</td><td>{ttft}</td><td>{itl}</td>"
-            f"{mtp_cells}"
-            f"<td class='{'bad' if status != '正常' else ''}'>{html.escape(status)}</td></tr>"
+    """One row per global batch. Keep each strategy's settings in its column header."""
+    groups, headings = [], []
+    cells = {batch: [] for batch in report.batch_sizes}
+    for index, spec in enumerate(report.strategies):
+        name = html.escape(spec.name, quote=True)
+        attr = f"data-strategy='{name}'"
+        detail = f"TP={spec.tp_size} · PP={spec.pp_size} · DP={spec.dp_size} · EP={spec.ep_size} · DCP={spec.dcp_size}"
+        by_batch = _point_map(report, spec.name)
+        mtp = "itl" in report.metrics and (
+            spec.num_mtp_tokens or any(abs(p.average_tokens_per_step - 1.0) > 1e-9 for p in by_batch.values())
         )
-
-    def header(label: str, description: str) -> str:
-        return (
-            f"<th><abbr title='{html.escape(description, quote=True)}' "
-            f"style='text-decoration:underline dotted;text-underline-offset:3px;cursor:default'>"
-            f"{html.escape(label)}</abbr></th>"
+        columns = []
+        if spec.dp_size > 1:
+            columns.append(("Per-DP Batch", "每个数据并行副本的请求数，等于 Global Batch ÷ DP。"))
+        if "ttft" in report.metrics:
+            columns.append(("TTFT", "Prefill 阶段从请求开始到首个 Token 就绪的模型执行时间（ms）。"))
+        if "itl" in report.metrics:
+            columns.append(("ITL", "Decode 平均生成一个 Token 的时间（ms/token），已计入 MTP 产出。"))
+        if mtp:
+            columns.extend([("Decode step ms", "一次 Decode/MTP 执行步骤的总时间。"), ("Token/step", "每步平均产出。")])
+        color = COLORS[index % len(COLORS)]
+        groups.append(
+            f"<th {attr} scope='colgroup' colspan='{len(columns)}' title='{detail}'>"
+            f"<i style='background:{color}'></i>{name}</th>"
         )
-
-    mtp_headers = (
-        header("Decode step ms", "一次 Decode/MTP 执行步骤的总时间。")
-        + header("Token/step", "一次 Decode/MTP 步骤平均产出的 Token 数。")
-        if show_mtp_details
-        else ""
-    )
+        for c, (label, help_text) in enumerate(columns):
+            border = " class='group-start'" if c == 0 else ""
+            headings.append(f"<th {attr}{border} scope='col' title='{help_text}'>{label}</th>")
+        for batch, row in cells.items():
+            point = by_batch.get(batch)
+            if point is None or (point.error and point.ttft_s is None and point.itl_s is None):
+                error = html.escape(point.error) if point and point.error else "—"
+                row.append(f"<td {attr} class='group-start bad' colspan='{len(columns)}'>{error}</td>")
+                continue
+            values = []
+            if spec.dp_size > 1:
+                values.append(str(point.batch_per_dp_rank or "—"))
+            if "ttft" in report.metrics:
+                values.append(_metric_value(point.ttft_s, point.prefill_oom, report.ttft_sla_ms, "TTFT"))
+            if "itl" in report.metrics:
+                values.append(_metric_value(point.itl_s, point.decode_oom, report.itl_sla_ms, "ITL"))
+            if mtp:
+                step = "—" if point.decode_step_s is None else f"{point.decode_step_s * 1e3:.3f}"
+                values.extend([step, f"{point.average_tokens_per_step:.2f}"])
+            if point.error:
+                values[0] += f"<small class='bad'>{html.escape(point.error)}</small>"
+            for c, value in enumerate(values):
+                border = " class='group-start'" if c == 0 else ""
+                row.append(f"<td {attr}{border}>{value}</td>")
+    rows = "".join(f"<tr><th scope='row'>{batch}</th>{''.join(row)}</tr>" for batch, row in cells.items())
+    units = []
+    if "ttft" in report.metrics:
+        units.append("TTFT 首 Token 时延（ms）")
+    if "itl" in report.metrics:
+        units.append("ITL 生成间隔（ms/token）")
+    expanded = " open" if len(cells) <= 8 and len(report.points) <= 24 else ""
     return (
-        "<div class='table-wrap'><table><thead><tr>"
-        + header("策略", "本行采用的并行切分方案；名称通常由 TP、PP、DP、EP 等组成。")
-        + header("TP/PP/DP", "依次表示张量并行、流水线并行和数据并行的数量。")
-        + header("Global Batch", "整个集群一次处理的请求数，也是趋势图的横轴。")
-        + header("Per-DP Batch", "每个数据并行副本实际处理的 Batch，即 Global Batch ÷ DP。")
-        + header("TTFT ms", "Prefill 阶段从请求开始到首个 Token 就绪的模型执行时间。")
-        + header("ITL ms/token", "Decode 阶段平均生成一个 Token 的模型执行时间；MTP 会按平均产出折算。")
-        + mtp_headers
-        + header("状态", "显示正常、OOM、SLA 超时或执行错误。")
+        f"<details class='strategy-details'{expanded}>"
+        "<summary><b>各策略时延对比</b>"
+        f"<span>{len(cells)} 个 Batch · <span id='matrix-count'>{len(groups)}</span> 种策略</span>"
+        "<strong class='expand'>展开明细</strong><strong class='collapse'>收起明细</strong></summary>"
+        f"<div class='matrix-units'>{' · '.join(units)}</div>"
+        "<div class='table-wrap'><table class='strategy-matrix' aria-label='各策略时延对比'><thead><tr>"
+        "<th scope='col' rowspan='2' title='所有数据并行副本合计的请求数'>Global Batch</th>"
+        + "".join(groups)
+        + "</tr><tr>"
+        + "".join(headings)
         + "</tr></thead><tbody>"
-        + "".join(rows)
-        + "</tbody></table></div>"
+        + rows
+        + "</tbody></table></div></details>"
     )
 
 
@@ -328,6 +312,298 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
     )
 
 
+_CHART_STYLE = """
+.strategy-details{border:1px solid #e1e7ee;border-radius:10px;overflow:hidden;margin-top:12px}
+.strategy-details summary{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;background:#f7f9fb;
+padding:12px 14px;cursor:pointer;list-style:none}
+.strategy-details summary::-webkit-details-marker{display:none}
+.strategy-details summary>span,.matrix-units{color:#59667a;font-size:12px}
+.strategy-details summary strong{margin-left:auto;color:#116777;font-weight:600;font-size:13px}
+.strategy-details[open] .expand,.strategy-details:not([open]) .collapse{display:none}
+.strategy-details .expand:after{content:" ﹀"}
+.strategy-details .collapse:after{content:" ︿"}
+.matrix-units{padding:8px 14px}
+.strategy-details .table-wrap{max-height:460px;margin:0}
+.strategy-matrix{border-collapse:separate;border-spacing:0}
+.strategy-matrix thead{position:sticky;top:0;z-index:2}
+.strategy-matrix th{background:#f7f9fb;text-align:right;white-space:nowrap}
+.strategy-matrix th[scope=colgroup],.strategy-matrix .group-start{border-left:1px solid #e3e9ef}
+.strategy-matrix th[scope=colgroup]{color:#182a40;text-align:center;font-size:13px}
+.strategy-matrix th i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.strategy-matrix th[rowspan],.strategy-matrix th[scope=row]{position:sticky;left:0;z-index:1;text-align:left;color:#23314a}
+.strategy-matrix th[scope=row]{background:#fff}
+.strategy-matrix tbody tr:hover>*{background:#f1f8fa}
+.strategy-matrix td{min-width:72px}
+.strategy-matrix small{display:block;overflow-wrap:anywhere}
+.strategy-matrix td.bad{max-width:250px;overflow-wrap:anywhere}
+
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 258px;gap:16px;align-items:start;margin-top:12px}
+.charts{min-width:0}
+.metric-bar,.metric-tabs,.metric-sla{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.metric-bar{gap:12px 18px;margin:14px 0 10px}
+.metric-bar .metric-sla{margin-left:auto}
+.metric-x,.e2e-output{display:flex;align-items:center;gap:7px;color:#4b5563;font-size:13px;max-width:100%}
+.metric-x select,.e2e-output input{font:inherit;border:1px solid #dce2ea;border-radius:7px;
+padding:6px 9px;min-width:0;background:white;color:#172337}
+.e2e-output input{width:96px}
+.e2e-output input[aria-invalid=true]{outline:1px solid #b42318}
+#frontier .pf-tools label{max-width:100%}
+#frontier .pf-tools select{min-width:0;max-width:100%}
+@media(max-width:650px){.metric-bar .metric-sla{margin:0}.metric-x select{flex:1}}
+.metric-sla{font-size:13px;color:#59667a;gap:14px}
+.metric-sla label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.metric-sla input{width:15px;height:15px;accent-color:#066e71;margin:0}
+.metric-tab.on{background:#172337;color:#fff}
+.metric-panel h2{font-size:17px;font-weight:650;margin:0}
+.metric-panel p{margin:6px 0 0;font-size:13px;color:#59667a}
+[hidden]{display:none!important}
+.metric-panel svg{display:block;width:100%;height:clamp(320px,29vw,420px);overflow:visible}
+.tick,.axis{fill:#58677b;font:12px system-ui,sans-serif}
+.sla-label{fill:#b42318;font:600 11px system-ui,sans-serif}
+.metric-point{cursor:pointer}
+.metric-point:hover circle:last-of-type,.metric-point:focus circle:last-of-type,
+.metric-point.selected circle:last-of-type{stroke:#172337;stroke-width:2.5}
+.metric-tags{pointer-events:none}
+.metric-tags text{font:650 12px system-ui,sans-serif;fill:white}
+.strategy-filters{border:1px solid #e3e9ef;background:#f7f9fb;border-radius:11px;padding:12px;max-height:435px;overflow:auto}
+.strategy-filters h3{margin:0 0 8px;font-size:14px}
+.strategy-filter{display:flex;width:100%;align-items:center;gap:8px;text-align:left;border:0;background:transparent;padding:8px 6px}
+.strategy-filter.on,.strategy-filter:hover{background:#e5edf3}
+.strategy-filter i{width:9px;height:9px;border-radius:50%;flex:none}
+.strategy-filter span{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.strategy-filter b,.strategy-filter small{display:block}
+.strategy-filter small{color:#627287;font-size:11px;margin-top:3px}
+.readout{padding:10px 12px;border-radius:8px;background:#f3f8fa;min-height:40px;font-size:13px;color:#23495c}
+@media(max-width:900px){.layout{grid-template-columns:minmax(0,1fr)}.strategy-filters{max-height:235px}}
+"""
+
+_INTERACTIVITY_SCRIPT = r"""
+const originalReport='<!doctype html>'+document.documentElement.outerHTML;
+// Reuse the paired phases of each strategy/batch. The recorded ITL already includes MTP.
+const requestAxis = (() => {
+ const report=JSON.parse(document.getElementById("report-data").textContent);
+ const valid=v=>Number.isFinite(v)&&v>0;
+ const paired=p=>p&&!p.prefill_oom&&valid(p.ttft_ms)&&!p.decode_oom&&valid(p.itl_ms);
+ const enabled=report.metrics.includes("ttft")&&report.metrics.includes("itl")&&report.points.some(paired);
+ const lengthInputs=[];
+ const listeners=[];
+ let length=1024;
+ const label="E2E Normalized Interactivity";
+ function rate(p){
+  if(!length||!p||p.prefill_oom||!valid(p.ttft_ms))return null;
+  if(length===1)return 1000/p.ttft_ms;
+  if(!paired(p))return null;
+  return 1000*length/(p.ttft_ms+(length-1)*p.itl_ms)
+ }
+ function bind(parent,redraw){
+  const wrap=document.createElement("label"),field=document.createElement("input");
+  wrap.className="e2e-output";
+  field.id=parent.querySelector("select").id+"-length";
+  field.title="设输出长度为 L，估算速度 = 1,000 × L ÷ [TTFT (ms) + (L − 1) × ITL (ms)]";
+  field.type="number";field.min=1;field.step=1;field.value=length;
+  wrap.append("假设输出 ",field," Token");
+  parent.after(wrap);
+  lengthInputs.push(field);listeners.push(redraw);
+  field.oninput=()=>{
+   const n=field.valueAsNumber;
+   length=Number.isSafeInteger(n)&&n>0?n:null;
+   for(const input of lengthInputs){
+    if(input!==field)input.value=length??"";
+    input.setAttribute("aria-invalid",length==null)
+   }
+   listeners.forEach(refresh=>refresh())
+  };
+  return wrap
+ }
+ const guide=()=>length?"端到端速度 = 输出 Token 数 ÷ 总用时（秒），含首 Token 等待时间。":"输出长度请填写正整数。";
+ const reading=v=>"端到端速度 "+v.toLocaleString("en-US",{maximumFractionDigits:2})+" tok/s/用户";
+ return {report,enabled,rate,bind,label,guide,reading}
+})();
+"""
+
+
+_CHART_SCRIPT = r"""
+(() => {
+ const tabs=[...document.querySelectorAll(".metric-tab")];
+ const filters=[...document.querySelectorAll(".strategy-filter")];
+ const panels=[...document.querySelectorAll(".metric-panel")];
+ const extent=document.getElementById("metric-extent");
+ const readout=document.getElementById("readout");
+ const {batch_sizes:batches,points:records}=requestAxis.report;
+ const samples=new Map(records.map(p=>[JSON.stringify([p.strategy_name,p.batch_size]),p]));
+ const xSelect=document.getElementById("metric-x");
+ const e2e=()=>requestAxis.enabled&&xSelect.value==="e2e";
+ const lengthField=requestAxis.enabled?requestAxis.bind(xSelect.parentElement,refresh):null;
+ if(xSelect){xSelect.parentElement.hidden=!requestAxis.enabled;xSelect.onchange=refresh}
+ for(const panel of panels)panel.dataset.note=panel.querySelector("p").textContent;
+ function refresh(){
+  pin(null);layout()
+ }
+ const fmt=v=>v.toLocaleString("en-US",{maximumSignificantDigits:4});
+ const tick=v=>v>=1000?fmt(v/1000)+"k":fmt(v);
+ const idle="点击圆点查看策略、Batch、时延和可用显存。";
+ let pinned=null;
+ function setAttrs(n,attrs){
+  for(const [key,v] of Object.entries(attrs))n.setAttribute(key,v)
+ }
+ function mark(parent,tag,attrs,text){
+  const n=document.createElementNS(parent.namespaceURI,tag);
+  setAttrs(n,attrs);
+  if(text!==undefined)n.textContent=text;
+  parent.append(n);return n
+ }
+ function inspect(p){
+  readout.textContent=p?.getAttribute("aria-label")||idle;
+ }
+ function pin(p){
+  pinned?.classList.remove("selected");
+  pinned=p;p?.classList.add("selected");inspect(p)
+ }
+ // Route labels in a separate column so lines cannot obscure the strategy names.
+ function badges(layer,ends,right,top,bottom,width){
+  const gap=25;
+  if(ends.length*gap>bottom-top+gap)return;
+  ends.sort((a,b)=>a.y-b.y);
+  let next=top;
+  ends.forEach(e=>{e.target=Math.max(next,e.y);next=e.target+gap});
+  next=bottom;
+  for(const e of ends.reverse()){
+   const y=Math.min(next,e.target);next=y-gap;
+   const label=mark(layer,"text",{x:right+19,y:y+4},e.name);
+   const natural=label.getComputedTextLength();
+   const length=Math.min(natural,width-14);
+   if(length<natural){label.setAttribute("textLength",length);label.setAttribute("lengthAdjust","spacingAndGlyphs")}
+   mark(layer,"path",{d:"M"+e.x+" "+e.y+" L"+(right+3)+" "+e.y+" L"+(right+12)+" "+y,
+    stroke:e.color,fill:"none",opacity:.72,"stroke-dasharray":e2e()?"3 3":"none"});
+   mark(layer,"rect",{x:right+12,y:y-10.5,width:length+14,height:21,rx:5,fill:e.color});
+   layer.append(label)
+  }
+ }
+ function layout(){
+  const panel=panels.find(p=>!p.hidden);
+  if(!panel)return;
+  const svg=panel.querySelector("svg"),w=svg.clientWidth,h=svg.clientHeight;
+  if(!w||!h)return;
+  svg.setAttribute("viewBox","0 0 "+w+" "+h);
+  const groups=[...svg.querySelectorAll(".strategy-series:not([hidden])")];
+  const useRate=e2e(),metric=panel.dataset.metric.toUpperCase();
+  if(lengthField)lengthField.hidden=!useRate;
+  panel.querySelector("h2").textContent=(useRate?"端到端生成速度":"Batch size")+" – "+metric;
+  panel.querySelector("p").textContent=useRate?
+   requestAxis.guide()+(metric==="TTFT"?"纵轴为首 Token 时延（ms）。":"纵轴为平均生成间隔（ms/token）。"):panel.dataset.note;
+  const coords=new Map();
+  for(const group of groups){
+   for(const p of group.querySelectorAll(".metric-point")){
+    const i=Number(p.dataset.index);
+    const sample=samples.get(JSON.stringify([group.dataset.strategy,batches[i]]));
+    const v=useRate?requestAxis.rate(sample):i;
+    const missing=!Number.isFinite(v)||(useRate&&metric==="ITL"&&sample.decode_oom);
+    p.toggleAttribute("hidden",missing);
+    if(missing)continue;
+    const tip=p.dataset.tip+(useRate?" · "+requestAxis.reading(v):"");
+    p.setAttribute("aria-label",tip);
+    p.querySelector("title").textContent=tip;
+    coords.set(p,v)
+   }
+  }
+  const points=[...coords.keys()];
+  const sla=Number(svg.dataset.sla);
+  const cap=document.querySelector(".metric-sla");
+  cap.hidden=!(sla>0);
+  cap.querySelector("span").textContent="SLA ≤ "+fmt(sla)+" ms";
+  const peak=points.reduce((v,p)=>Math.max(v,+p.dataset.ms),0);
+  const high=Math.max(peak,extent.checked?sla:0)||1;
+  const base=10**Math.floor(Math.log10(high/5))/2;
+  const ceiling=Math.ceil(high*1.08/(5*base))*base*5;
+  const left=w<500?48:66,tagWidth=Math.min(116,w*.22),right=w-tagWidth-16,top=35,bottom=h-50;
+  const lo=useRate&&points.length?points.reduce((a,p)=>Math.min(a,coords.get(p)),Infinity):0;
+  const hi=useRate?points.reduce((a,p)=>Math.max(a,coords.get(p)),0):batches.length-1;
+  const pad=useRate?(hi-lo)*.04||hi*.05:0;
+  const origin=Math.max(0,lo-pad),span=hi+pad-origin;
+  const x=v=>left+(right-left)*(span?(v-origin)/span:0.5);
+  const y=ms=>bottom-(bottom-top)*ms/ceiling;
+  const grid=svg.querySelector(".metric-grid"),tags=svg.querySelector(".metric-tags");
+  grid.replaceChildren();tags.replaceChildren();
+  const label=(a,b,t,anchor="middle")=>mark(grid,"text",{x:a,y:b,class:"tick","text-anchor":anchor},t);
+  const line=(a,b,c,d)=>mark(grid,"line",{x1:a,y1:b,x2:c,y2:d,stroke:"#e2e8ee"});
+  label(left,16,panel.dataset.metric.toUpperCase()+" (ms)","start");
+  label((left+right)/2,h-6,useRate?(w<500?"端到端速度 (tok/s/用户)":requestAxis.label+" (tok/s/用户)"):"Global Batch size");
+  for(let i=0;i<=5;i++){
+   const v=ceiling*i/5;
+   line(left,y(v),right,y(v));label(left-9,y(v)+4,tick(v),"end")
+  }
+  if(useRate&&points.length){
+   const count=Math.max(2,Math.floor((right-left)/80));
+   for(let i=0;i<=count;i++){
+    const v=origin+i*span/count;
+    line(x(v),top,x(v),bottom);label(x(v),bottom+21,tick(v))
+   }
+  }else if(!useRate){
+   const stride=Math.max(1,Math.ceil((batches.length-1)*38/(right-left)));
+   batches.forEach((b,i)=>{
+    if(i!==batches.length-1&&(i%stride||i+stride>batches.length-1))return;
+    line(x(i),top,x(i),bottom);label(x(i),bottom+21,b)
+   })
+  }
+  if(!points.length)label((left+right)/2,h/2,useRate?"没有可配对的有效读数":"此策略没有有效时延");
+  const overlay=svg.querySelector(".sla-overlay");
+  if(overlay){
+   const row=y(sla);
+   overlay.toggleAttribute("hidden",sla>ceiling);
+   setAttrs(overlay.querySelector("rect"),{x:left,y:top,width:right-left,height:Math.max(0,row-top)});
+   setAttrs(overlay.querySelector("line"),{x1:left,y1:row,x2:right,y2:row});
+   setAttrs(overlay.querySelector("text"),{x:right,y:Math.max(15,row-6)})
+  }
+  const ends=[];
+  for(const group of groups){
+   let d="",previous=-2,end;
+   // Retain breaks at missing batches, even when speed runs in reverse order.
+   const segments=[];
+   for(const p of group.querySelectorAll(".metric-point:not([hidden])")){
+    const i=Number(p.dataset.index);
+    if(i!==previous+1)segments.push([]);
+    segments[segments.length-1].push(p);
+    previous=i
+   }
+   for(const segment of segments){
+    if(useRate)segment.sort((a,b)=>coords.get(a)-coords.get(b));
+    for(const [j,point] of segment.entries()){
+     const a=x(coords.get(point)),b=y(Number(point.dataset.ms));
+     d+=(j?"L":"M")+a+" "+b;
+     for(const dot of point.querySelectorAll("circle")){dot.setAttribute("cx",a);dot.setAttribute("cy",b)}
+     if(!end||a>end.x)end={name:group.dataset.strategy,x:a,y:b,color:group.dataset.color}
+    }
+   }
+   group.querySelector("path").setAttribute("d",d);
+   if(end)ends.push(end)
+  }
+  badges(tags,ends,right,top,bottom,tagWidth)
+ }
+ for(const btn of filters)btn.onclick=()=>{
+  const name=btn.dataset.strategy;
+  document.querySelectorAll(".strategy-series,.strategy-matrix [data-strategy]").forEach(n=>n.toggleAttribute("hidden",name!=="*"&&n.dataset.strategy!==name));
+  filters.forEach(b=>b.classList.toggle("on",b===btn));
+  document.getElementById("matrix-count").textContent=name==="*"?filters.length-1:1;
+  pin(null);layout()
+ };
+ for(const btn of tabs)btn.onclick=()=>{
+  panels.forEach(panel=>panel.hidden=panel.dataset.metric!==btn.dataset.metric);
+  tabs.forEach(b=>b.classList.toggle("on",b===btn));
+  pin(null);layout()
+ };
+ for(const p of document.querySelectorAll(".metric-point")){
+  p.onmouseenter=p.onfocus=()=>inspect(p);
+  p.onmouseleave=p.onblur=()=>inspect(pinned);
+  p.onclick=()=>pin(p);
+  p.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pin(p)}}
+ }
+ extent.onchange=layout;
+ layout();
+ new ResizeObserver(layout).observe(document.querySelector(".charts"))
+})();
+"""
+
+
 def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = "strategy-latency.html") -> str:
     payload = json.dumps(strategy_payload(report), ensure_ascii=False).replace("<", "\\u003c")
     command_block = ""
@@ -352,22 +628,33 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
     panels = []
     for index, metric in enumerate(metrics):
         if metric == "ttft":
-            title, note, field = "Batch size – TTFT", "Prefill 模型侧首 Token 前执行时间。", "ttft_s"
+            title, note, field = "Batch size – TTFT", "横轴为全局 Batch，纵轴为模型生成首个 Token 的时延。", "ttft_s"
         else:
             title, note, field = (
                 "Batch size – ITL",
-                "Decode 与 MTP 完整 step 按平均产出 Token 数折算的单 Token 时延。",
+                "横轴为全局 Batch，纵轴为每个输出 Token 的平均时延，已计入 MTP 产出。",
                 "itl_s",
             )
         panels.append(
             f"<section class='chart metric-panel' data-metric='{metric}'{' hidden' if index else ''}>"
             f"<h2>{title}</h2><p>{note}</p>{_trend_svg(report, field, metric.upper())}</section>"
         )
-    chart_content = metric_tabs + "".join(panels)
+    chart_content = "".join(panels)
+    x_control = (
+        "<label class='metric-x' hidden>横轴 <select id='metric-x'>"
+        "<option value='e2e'>E2E Normalized Interactivity (tok/s/用户)</option>"
+        "<option value='batch'>Global Batch size</option></select></label>"
+        if len(metrics) > 1
+        else ""
+    )
+    chart_toolbar = (
+        "<div class='metric-bar'>" + metric_tabs + x_control + "<div class='metric-sla' hidden><span></span>"
+        "<label><input id='metric-extent' type='checkbox'>显示完整 SLA 范围</label></div></div>"
+    )
     base_commands = _base_text_generate_commands(report)
     return f"""<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
 <title>{html.escape(report.model_id)} 策略时延趋势</title><style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f4f5f7;color:#1f2430;font:14px/1.5 ui-sans-serif,system-ui,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif}}header,main{{max-width:1360px;margin:14px auto;padding:18px;background:#fff;border:1px solid #e1e5eb;border-radius:14px}}h1{{margin:0;font-size:22px}}.meta{{color:#6b7280;margin:5px 0 0}}.toolbar{{display:flex;justify-content:space-between;align-items:center;gap:10px}}button{{cursor:pointer;border:1px solid #d5dae3;background:#fff;border-radius:7px;padding:6px 10px;white-space:nowrap;font:13px/1.3 ui-sans-serif,system-ui,sans-serif}}.command-block,.base-commands{{margin-bottom:12px;padding:10px;border:1px solid #e1e5eb;border-radius:10px;background:#f8f9fb}}.command-block>div{{display:flex;align-items:center;justify-content:space-between;gap:8px}}.command-block pre,.base-commands pre{{margin:7px 0 0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:#374151;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}}.base-commands summary{{cursor:pointer;font-weight:650}}.base-commands h4{{margin:10px 0 0}}.base-commands p{{color:#6b7280;font-size:12px}}.readout{{margin:12px 0 0;padding:8px 10px;background:#f6f7f9;border-radius:8px;color:#4b5563}}.layout{{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:12px;margin-top:14px}}.charts{{display:grid;gap:10px}}.metric-tabs{{display:flex;gap:5px}}.metric-tab.on{{background:#111827;color:#fff}}.chart{{border:1px solid #e1e5eb;border-radius:12px;padding:10px}}.chart h2{{font-size:16px;margin:0 0 2px}}.chart p{{margin:0;color:#6b7280;font-size:12px}}[hidden]{{display:none!important}}svg{{display:block;width:100%;height:auto;margin-top:6px}}.tick,.axis{{fill:#6b7280;font:11px/1 ui-sans-serif,system-ui,sans-serif}}.sla-label{{fill:#b42318;font:600 10px/1 ui-sans-serif,system-ui,sans-serif}}.series-label{{font:600 10px/1 ui-sans-serif,system-ui,sans-serif;paint-order:stroke;stroke:#fff;stroke-width:4px}}.metric-point{{cursor:pointer}}.metric-point:focus circle:last-of-type{{stroke:#111827;stroke-width:2.5}}.strategy-filters{{border:1px solid #e1e5eb;background:#f8f9fb;border-radius:12px;padding:10px;max-height:780px;overflow:auto}}.strategy-filters h3{{margin:0 0 8px}}.strategy-filter{{display:flex;width:100%;align-items:center;gap:8px;text-align:left;border:0;background:transparent}}.strategy-filter.on{{background:#e5e7eb}}.strategy-filter i{{width:10px;height:10px;border-radius:50%;flex:none}}.strategy-filter span{{min-width:0}}.strategy-filter b,.strategy-filter small{{display:block}}.strategy-filter small{{color:#6b7280}}.table-wrap{{overflow:auto;margin-top:16px}}table{{width:100%;border-collapse:collapse;background:#fff;font-size:13px}}th,td{{padding:8px 10px;border-bottom:1px solid #eef0f4;text-align:right;font-variant-numeric:tabular-nums}}th{{font-size:12px;color:#6b7280;font-weight:650}}th:first-child,td:first-child{{text-align:left}}.bad{{color:#b42318}}@media(max-width:900px){{body>*{{max-width:calc(100% - 16px)}}.layout{{grid-template-columns:1fr}}.strategy-filters{{max-height:300px}}}}
-</style></head><body><header><div class='toolbar'><div><h1>{html.escape(report.model_id)} · 多切分策略时延趋势</h1><p class='meta'>Input length {report.input_length} · Global Batch · {html.escape(report.device)} · {html.escape(report.performance_model)}</p></div><button id='download' data-name='{html.escape(download_name, quote=True)}'>下载 HTML</button></div><p class='readout' id='readout'>点击圆点查看策略、Batch、时延和显存。</p></header><main>{command_block}{base_commands}<div class='layout'><div class='charts'>{chart_content}</div>{_strategy_filters(report)}</div>{_table(report)}</main><script>
-const filters=[...document.querySelectorAll('.strategy-filter')];function selectStrategy(name){{document.querySelectorAll('.strategy-series,.strategy-row').forEach(el=>el.toggleAttribute('hidden',name!=='*'&&el.dataset.strategy!==name));filters.forEach(btn=>btn.classList.toggle('on',btn.dataset.strategy===name));}}filters.forEach(btn=>btn.addEventListener('click',()=>selectStrategy(btn.dataset.strategy)));document.querySelectorAll('.metric-tab').forEach(btn=>btn.addEventListener('click',()=>{{document.querySelectorAll('.metric-panel').forEach(panel=>panel.toggleAttribute('hidden',panel.dataset.metric!==btn.dataset.metric));document.querySelectorAll('.metric-tab').forEach(item=>item.classList.toggle('on',item===btn));}}));document.querySelectorAll('.metric-point').forEach(point=>{{const show=()=>document.getElementById('readout').textContent=point.dataset.tip;point.addEventListener('click',show);point.addEventListener('keydown',e=>{{if(e.key==='Enter'||e.key===' ')show();}});}});const copy=document.getElementById('copy-command');if(copy)copy.addEventListener('click',()=>{{const text=document.getElementById('command-text').textContent;navigator.clipboard?.writeText(text).then(()=>copy.textContent='已复制');}});document.getElementById('download').addEventListener('click',e=>{{const blob=new Blob(['<!doctype html>'+document.documentElement.outerHTML],{{type:'text/html;charset=utf-8'}});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=e.currentTarget.dataset.name;a.click();URL.revokeObjectURL(a.href);}});
-</script><script type='application/json' id='report-data'>{payload}</script></body></html>"""
+*{{box-sizing:border-box}}body{{margin:0;background:#f4f5f7;color:#1f2430;font:14px/1.5 ui-sans-serif,system-ui,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif}}header,main{{max-width:1360px;margin:14px auto;padding:18px;background:#fff;border:1px solid #e1e5eb;border-radius:14px}}h1{{margin:0;font-size:22px;overflow-wrap:anywhere}}.meta{{color:#6b7280;margin:5px 0 0}}.toolbar{{display:flex;justify-content:space-between;align-items:center;gap:10px}}button{{cursor:pointer;border:1px solid #d5dae3;background:#fff;border-radius:7px;padding:6px 10px;white-space:nowrap;font:13px/1.3 ui-sans-serif,system-ui,sans-serif}}.command-block,.base-commands{{margin-bottom:12px;padding:10px;border:1px solid #e1e5eb;border-radius:10px;background:#f8f9fb}}.command-block>div{{display:flex;align-items:center;justify-content:space-between;gap:8px}}.command-block pre,.base-commands pre{{margin:7px 0 0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:#374151;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}}.base-commands summary{{cursor:pointer;font-weight:650}}.base-commands h4{{margin:10px 0 0}}.base-commands p{{color:#6b7280;font-size:12px}}.table-wrap{{overflow:auto;margin-top:16px}}table{{width:100%;border-collapse:collapse;background:#fff;font-size:13px}}th,td{{padding:8px 10px;border-bottom:1px solid #eef0f4;text-align:right;font-variant-numeric:tabular-nums}}th{{font-size:12px;color:#6b7280;font-weight:650}}.bad{{color:#b42318}}@media(max-width:900px){{body>*{{max-width:calc(100% - 16px)}}.layout{{grid-template-columns:1fr}}.strategy-filters{{max-height:300px}}}}
+{FRONTIER_STYLE}{_CHART_STYLE}</style></head><body><header><div class='toolbar'><div><h1>{html.escape(report.model_id)} · 多切分策略时延趋势</h1><p class='meta'>Input length {report.input_length} · Global Batch · {html.escape(report.device)} · {html.escape(report.performance_model)}</p></div><button id='download' data-name='{html.escape(download_name, quote=True)}'>下载 HTML</button></div></header>{FRONTIER_PANEL}<main>{command_block}{base_commands}{chart_toolbar}<div class='layout'><div class='charts'>{chart_content}</div>{_strategy_filters(report)}</div><p class='readout' id='readout'>点击圆点查看策略、Batch、时延和显存。</p>{_table(report)}</main><script>
+const copy=document.getElementById('copy-command');if(copy)copy.addEventListener('click',()=>{{const text=document.getElementById('command-text').textContent;navigator.clipboard?.writeText(text).then(()=>copy.textContent='已复制');}});document.getElementById('download').addEventListener('click',e=>{{const blob=new Blob([originalReport],{{type:'text/html;charset=utf-8'}});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=e.currentTarget.dataset.name;a.click();URL.revokeObjectURL(a.href);}});
+</script><script type='application/json' id='report-data'>{payload}</script><script>{_INTERACTIVITY_SCRIPT}\n{FRONTIER_SCRIPT}\n{_CHART_SCRIPT}</script></body></html>"""

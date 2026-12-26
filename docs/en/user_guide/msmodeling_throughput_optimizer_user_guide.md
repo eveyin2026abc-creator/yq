@@ -753,7 +753,7 @@ For PD Disaggregation and PD Ratio modes, the cross-hardware summary tables cont
 
 #### Multi-device HTML scatter plots
 
-Pass multiple profiles to `--device` and specify an `--html-file` path. The optimizer writes a standalone HTML report and a JSON file with the same stem. Color identifies the device and marker shape identifies the parallel strategy. Switch axes, filter series, or select a point or table row to inspect a sample.
+Pass multiple profiles to `--device` and specify an `--html-file` path. The optimizer writes a standalone HTML report and a JSON file with the same stem. Color identifies the device and marker shape identifies the parallel strategy. Switch axes, filter series, or select a point or table row to inspect a sample. By default, lines connect valid points for each device and strategy in ascending order of the selected horizontal axis. Clear “显示连线” to show only the points.
 
 ```bash
 msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_0_6b \

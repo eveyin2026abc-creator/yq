@@ -204,8 +204,14 @@ def sweep_loaded_runner(
 
     quantize = getattr(user_input, "quantize_linear_action", "DISABLED")
     quantize_name = getattr(quantize, "name", None) or str(quantize)
+    speculative = getattr(user_input, "speculative", None)
+    tokens_per_step = None
+    if getattr(user_input, "decode", False) and speculative is not None and speculative.enabled():
+        tokens_per_step = speculative.fold_divisor()
     return LatencyReport(
         model_id=str(user_input.model_id),
+        num_devices=getattr(user_input, "world_size", None),
+        average_tokens_per_step=tokens_per_step,
         device=str(user_input.device),
         phase="decode" if getattr(user_input, "decode", False) else "prefill",
         query_length=int(user_input.query_len),

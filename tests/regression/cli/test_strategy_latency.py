@@ -8,7 +8,12 @@ from cli.registry.modules.text_generate import STRATEGY_SPEC
 from serving_cast.service.device_comparison import format_command
 from cli.inference.reports.latency import BoundShare, LatencyReport, SweepPoint
 from cli.inference.reports.strategy import render_strategy_html, strategy_payload
-from cli.inference.reports.sweep import StrategySpec, run_strategy_comparison
+from cli.inference.reports.sweep import (
+    StrategyLatencyPoint,
+    StrategyLatencyReport,
+    StrategySpec,
+    run_strategy_comparison,
+)
 
 
 def test_text_generate_routes_strategy_options_to_comparison(monkeypatch) -> None:
@@ -154,6 +159,10 @@ def test_strategy_comparison_uses_global_batch_and_two_phases(monkeypatch) -> No
     assert by_batch[2].ttft_s == 0.010
     assert by_batch[2].itl_s == 0.002
     assert by_batch[4].batch_per_dp_rank == 2
+    page = render_strategy_html(report)
+    assert "Global Batch ÷ DP" in page
+    assert "not divisible" in page
+    assert "Per-DP Batch" in page
 
 
 def test_mtp_itl_folds_full_decode_step_by_average_tokens(monkeypatch) -> None:
@@ -228,6 +237,9 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
     assert "Batch size – ITL" in page
     assert "ITL · Decode/MTP" in page
     assert page.count("<svg") == 2
+    assert page.index('id="frontier"') < page.index("class='metric-tabs'")
+    assert 'id="pf-tabs"' in page and 'id="pf-best"' in page
+    assert "<script src" not in page
     assert "data-strategy='TP1'" in page
     assert "data-strategy='TP2'" in page
     assert payload["batch_scope"] == "global"
@@ -239,7 +251,11 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
     assert '"PingFang SC"' in page
     assert "Token/step" not in page
     assert "Decode step ms" not in page
-    assert "Global Batch ÷ DP" in page
+    assert "Per-DP Batch" not in page
+    assert "id='metric-x'" in page and "E2E Normalized Interactivity" in page
+    assert "class='strategy-details' open" in page
+    assert page.count("scope='colgroup'") == 2
+    assert page.count("scope='row'") == len(report.batch_sizes)
     assert "Prefill 阶段从请求开始到首个 Token" in page
 
 
@@ -277,6 +293,9 @@ def test_strategy_report_marks_sla_timeout_region(monkeypatch) -> None:
     )
     page = render_strategy_html(report)
     assert page.count("class='sla-timeout-region'") == 2
+    assert "id='metric-extent'" in page
+    assert page.count("class='metric-tags'") == 2
+    assert page.count("class='metric-point'") == 2
     assert "SLA 10000 ms" in page
     assert "SLA 50 ms" in page
     assert "TTFT 超时" in page
@@ -317,3 +336,24 @@ def test_metrics_can_select_prefill_or_decode_only(monkeypatch) -> None:
     assert page.count("<svg") == 1
     assert "Batch size – TTFT" in page
     assert "Batch size – ITL" not in page
+    assert "id='metric-x'" not in page
+    assert ">ITL</th>" not in page
+
+
+def test_large_strategy_table_collapses_and_keeps_every_latency() -> None:
+    batches = list(range(1, 9))
+    specs = [StrategySpec(f"TP{i}", num_devices=i, tp_size=i) for i in (1, 2, 4, 8)]
+    points = [
+        StrategyLatencyPoint(spec.name, b, b, ttft_s=0.1, itl_s=0.002, decode_oom=(b == 8))
+        for b in batches
+        for spec in specs
+    ]
+    report = StrategyLatencyReport("MODEL", "TEST_DEVICE", 4096, batches, specs, points)
+    page = render_strategy_html(report)
+    assert "<details class='strategy-details'>" in page
+    table = page.split("<table class='strategy-matrix'", 1)[1].split("</table>", 1)[0]
+    assert table.count("scope='row'") == len(batches)
+    assert table.count("scope='colgroup'") == len(specs)
+    assert table.count(">100.000</td>") == len(points)
+    assert table.count(">2.000") == len(points)
+    assert table.count("<small class='bad'>OOM</small>") == len(specs)

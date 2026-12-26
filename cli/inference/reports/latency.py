@@ -26,6 +26,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import torch
 
+from cli.inference.reports.frontier import FRONTIER_PANEL, FRONTIER_SCRIPT, FRONTIER_STYLE
 from tensor_cast.performance_model.base import PerformanceModel
 from tensor_cast.performance_model.bound_analyzer import (
     COMMUNICATION_BOUND,
@@ -199,6 +200,8 @@ class LatencyReport:
     points: list[SweepPoint] = field(default_factory=list)
     top_k: int = 10
     command: str = ""
+    num_devices: Optional[int] = None
+    average_tokens_per_step: Optional[float] = None
 
     def network_transitions(self) -> list[BoundTransition]:
         return bound_transitions(self.points, lambda point: point.bound)
@@ -641,6 +644,12 @@ def report_payload(report: LatencyReport) -> dict[str, Any]:
         "query_length": report.query_length,
         "context_length": report.context_length,
         "tp_size": report.tp_size,
+        **({"num_devices": report.num_devices} if report.num_devices is not None else {}),
+        **(
+            {"average_tokens_per_step": report.average_tokens_per_step}
+            if report.average_tokens_per_step is not None
+            else {}
+        ),
         "quantize_linear": report.quantize_linear,
         "performance_model": report.performance_model,
         "network_summary": describe_bounds(report.points, lambda point: point.bound, "整网"),
@@ -674,48 +683,46 @@ def render_html(report: LatencyReport, *, download_name: Optional[str] = None) -
         _meta_badges(report),
         _command_block(report.command),
         "</header>",
+        FRONTIER_PANEL,
         f"<section><h2>{html.escape(display_model)} · {html.escape(phase_label)} 整网执行时延</h2>",
-        "<p class='note'>纵轴是调度后的设备执行时间，单位 ms。</p>",
-        "<div class='section-tools'><p id='network-readout' class='section-readout'>"
-        "点击曲线圆点或 Batch 读数，查看时延、bound 与显存状态。</p>",
-        _legend(),
-        "</div>",
-        "<div class='network-analysis'>",
         "<p class='chart-intro'><strong>横轴</strong> Batch size <i>·</i> "
-        "<strong>纵轴</strong> 整网执行时间（ms） <i>·</i> "
-        "<strong>红色区域</strong> 显存不足</p>",
+        "<strong>纵轴</strong> 调度后的设备执行时间（ms）</p>",
+        "<div class='network-analysis'><div class='batch-plot'>",
         _latency_chart(
             "整网",
             batches,
             network_ms,
             network_bounds,
             width=960,
-            height=360,
+            height=400,
             oom=[point.oom for point in report.points],
             available_gb=[point.memory_available_gb for point in report.points],
         ),
+        "</div>",
         _network_batch_panel(report),
+        "</div>",
+        "<div class='section-tools'><p id='network-readout' class='section-readout' aria-live='polite'>"
+        "点击圆点或 Batch 读数，查看时延、bound 和可用显存。</p>",
+        _legend(),
         "</div>",
         _oom_note(report),
         _network_table(report),
         "</section>",
         f"<section><h2>{html.escape(display_model)} · {html.escape(phase_label)} 关键算子时延趋势</h2>",
-        "<ul class='note'><li>横轴是 batch。</li><li>每条线是同一个算子在各个 batch 上的平均耗时。</li></ul>",
-        "<div class='section-tools'><p id='point-readout' class='section-readout'>"
-        "点击算子曲线圆点，查看 batch、analytic avg、bound 与占整网比例。</p>",
-        _legend(),
-        "</div>",
+        "<div class='chart-head'><p class='chart-intro'><strong>横轴</strong> Batch size <i>·</i> "
+        "<strong>纵轴</strong> 算子 analytic avg（ms） <i>·</i> "
+        "同一条线表示同一算子和输入 shape。</p>",
         "<div class='view-switch'><button type='button' id='toggle-all-names' aria-expanded='false'>展开全部名称</button>"
         "<span class='view-mode' role='group' aria-label='显示方式'>"
         "<button type='button' class='view-button on' data-view='chart'>曲线</button>"
         "<button type='button' class='view-button' data-view='table'>表格</button></span></div>",
+        "</div>",
         "<div class='op-analysis' id='op-chart-view'>",
-        "<p class='chart-intro'><strong>横轴</strong> Batch size <i>·</i> "
-        "<strong>纵轴</strong> 算子 analytic avg（ms） <i>·</i> "
-        "<strong>曲线</strong> 同一算子和输入 shape <i>·</i> "
-        "<strong>圆点</strong> 点击查看详情</p>",
         _top_trend_chart(report),
         _operator_tags(report, top),
+        "<div class='section-tools'><p id='point-readout' class='section-readout' aria-live='polite'>"
+        "点击圆点查看 Batch、平均时延、bound 和占整网比例。点击算子单独查看。</p>",
+        "</div>",
         "</div>",
         "<div id='op-table-view' hidden>",
         _top_latency_table(report),
@@ -729,12 +736,15 @@ def render_html(report: LatencyReport, *, download_name: Optional[str] = None) -
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         "<title>Latency bound trend</title><style>"
         + _STYLE
+        + FRONTIER_STYLE
         + "</style></head><body>"
         + "".join(body)
         + "<script>"
         + _FILTER_SCRIPT
         + "</script><script type='application/json' id='report-data'>"
         + payload.replace("<", "\\u003c")
+        + "</script><script>"
+        + FRONTIER_SCRIPT
         + "</script></body></html>\n"
     )
 
@@ -777,19 +787,23 @@ def _oom_note(report: LatencyReport) -> str:
 def _network_batch_panel(report: LatencyReport) -> str:
     rows = [
         "<aside class='network-batch-panel'><div class='filter-head'><strong>Batch 读数</strong></div>",
-        "<p class='filter-help'>点击 batch 高亮对应圆点并查看完整读数。</p>",
+        "<div class='batch-cols'><span>Batch</span><span>时延 (ms)</span><span>可用 (GB)</span></div>",
+        "<div class='batch-list'>",
     ]
     for point in report.points:
-        latency = "—" if point.latency_s is None else f"{point.latency_s * 1e3:.3f} ms"
-        memory = "" if point.memory_available_gb is None else f" · 显存 {point.memory_available_gb:.2f} GB"
+        latency = "—" if point.latency_s is None else f"{point.latency_s * 1e3:.3f}"
+        memory = "—" if point.memory_available_gb is None else f"{point.memory_available_gb:.2f}"
         status = "OOM" if point.oom else BOUND_LABELS.get(point.bound, point.bound)
+        color = "#b42318" if point.oom else BOUND_COLORS.get(point.bound, BOUND_COLORS[UNKNOWN_BOUND])
         rows.append(
             f"<button type='button' class='network-batch-row{' oom-row' if point.oom else ''}' "
-            f"data-batch='{point.batch_size}'>"
-            f"<span><b>batch {point.batch_size}</b><strong>{latency}</strong></span>"
-            f"<small>{html.escape(status + memory)}</small></button>"
+            f"data-batch='{point.batch_size}' title='{html.escape(status, quote=True)}'>"
+            f"<span><i style='background:{color}'></i>{point.batch_size}</span>"
+            f"<span>{latency}</span><span>{memory}</span></button>"
         )
-    rows.append("</aside>")
+    oom_count = sum(bool(point.oom) for point in report.points)
+    summary = f"{len(report.points)} 个 Batch" + (f" · {oom_count} 个显存不足" if oom_count else "")
+    rows.append(f"</div><div class='batch-summary'>{summary}</div></aside>")
     return "".join(rows)
 
 
@@ -911,6 +925,8 @@ def report_from_payload(payload: Mapping[str, Any]) -> LatencyReport:
         query_length=int(payload["query_length"]),
         context_length=int(payload["context_length"]),
         tp_size=int(payload["tp_size"]),
+        num_devices=payload.get("num_devices"),
+        average_tokens_per_step=payload.get("average_tokens_per_step"),
         quantize_linear=payload["quantize_linear"],
         performance_model=payload["performance_model"],
         points=points,
@@ -925,11 +941,9 @@ def _command_block(command: str) -> str:
     if not text:
         return ""
     return (
-        "<section class='command'>"
-        "<div class='command-bar'><span>命令</span>"
-        "<button type='button' id='copy-command'>复制</button></div>"
-        "<pre id='command-text'>" + html.escape(text) + "</pre>"
-        "</section>"
+        "<div class='command'><details><summary>生成命令</summary>"
+        "<pre id='command-text'>" + html.escape(text) + "</pre></details>"
+        "<button type='button' id='copy-command'>复制命令</button></div>"
     )
 
 
@@ -938,7 +952,7 @@ def _operator_tags(report: LatencyReport, names: Sequence[str]) -> str:
     buttons = [
         "<div class='filter-head'><strong>算子筛选</strong>"
         "<button type='button' class='filter-reset tag on' data-op='*'>全部恢复</button></div>",
-        "<p class='filter-help'><b>#</b> 表示 analytic total 排名；<b>shape N</b> 表示同名算子的第 N 个输入 shape 分组。点击一项只看该曲线，纵轴会自动缩放。</p>",
+        "<p class='filter-help'><b>#</b> 按累计耗时排名，<b>shape N</b> 区分同名算子的输入形状。点选后纵轴自动缩放。</p>",
     ]
     for index, name in enumerate(names):
         color = SERIES_COLORS[index % len(SERIES_COLORS)]
@@ -950,7 +964,7 @@ def _operator_tags(report: LatencyReport, names: Sequence[str]) -> str:
             f"<button type='button' class='tag filter-row' data-op='{html.escape(name, quote=True)}' "
             f"title='{html.escape(name, quote=True)}'>"
             f"<i style='background:{color}'></i><span><b>{html.escape(labels[name])}</b>"
-            f"<small>覆盖 {len(series)} 个 batch · {html.escape(BOUND_LABELS.get(bound, bound))}</small>"
+            f"<small>覆盖 {len(series)} 个 Batch · {html.escape(BOUND_LABELS.get(bound, bound).split()[0])}</small>"
             f"<em>{html.escape(shape)}</em>"
             "</span></button>"
             "<button type='button' class='full-name-toggle' aria-expanded='false'>完整名称</button>"
@@ -963,7 +977,7 @@ def _operator_tags(report: LatencyReport, names: Sequence[str]) -> str:
 def _operator_detail_panels(report: LatencyReport, names: Sequence[str], labels: Mapping[str, str]) -> str:
     panels = [
         "<section class='operator-details' id='op-details'>",
-        "<div class='detail-heading'><h3>算子详情</h3><span>点击上方 label 查看 shape 与占整网时间</span></div>",
+        "<div class='detail-heading'><h3>算子详情</h3><span>选择算子可查看输入 shape、累计耗时和占整网比例</span></div>",
         "<p class='detail-empty'>请选择一个算子；“全部恢复”用于回到完整对比。</p>",
     ]
     for name in names:
@@ -1041,6 +1055,39 @@ def _legend() -> str:
     return f"<div class='legend'>{items}</div>"
 
 
+def _batch_axes(
+    batches: Sequence[int], width: int, height: int, right: int, y_max: float, title: str
+) -> tuple[list[float], int, int, list[str]]:
+    """Share the same grid geometry for both batch charts and the rescaled operator view."""
+    left, top, bottom = 68, 26, height - 51
+    plot_width = width - left - right
+    plot_height = bottom - top
+    positions = [left + plot_width * (i / (len(batches) - 1) if len(batches) > 1 else 0.5) for i in range(len(batches))]
+    parts = [
+        f"<text x='{left}' y='15' class='axis'>{title} (ms)</text>",
+        f"<text x='{left + plot_width / 2}' y='{height - 6}' text-anchor='middle' class='axis'>Batch size</text>",
+    ]
+    for step in range(6):
+        y = bottom - plot_height * step / 5
+        parts.append(
+            f"<line x1='{left}' y1='{y:.1f}' x2='{width - right}' y2='{y:.1f}' stroke='#e2e8ee'/>"
+            f"<text x='{left - 8}' y='{y + 4:.1f}' text-anchor='end' class='tick y-tick' "
+            f"data-step='{step}'>{y_max * step / 5:.4g}</text>"
+        )
+    # Thin tick labels only. Every measurement stays in the chart and readout.
+    gap = max(40, 8 * max(len(str(batch)) for batch in batches) + 10)
+    last = -gap
+    for batch, x in zip(batches, positions):
+        if x != positions[-1] and (x - last < gap or positions[-1] - x < gap):
+            continue
+        parts.append(
+            f"<line x1='{x:.1f}' y1='{top}' x2='{x:.1f}' y2='{bottom}' stroke='#e2e8ee'/>"
+            f"<text x='{x:.1f}' y='{bottom + 20}' text-anchor='middle' class='tick'>{batch}</text>"
+        )
+        last = x
+    return positions, top, plot_height, parts
+
+
 def _latency_chart(
     title: str,
     batches: Sequence[int],
@@ -1056,44 +1103,27 @@ def _latency_chart(
 ) -> str:
     if not batches:
         return "<p class='note'>没有数据。</p>"
-    pad_l, pad_r, pad_t, pad_b = 58, 58, 22, 36
-    plot_w = width - pad_l - pad_r
-    plot_h = height - pad_t - pad_b
     finite = [value for value in values_ms if value is not None]
-    y_min = 0.0
-    y_max = max(finite) if finite else 1.0
-    if y_max <= 0:
-        y_max = 1.0
-    y_max *= 1.12
-
-    def x_at(index: int) -> float:
-        if len(batches) == 1:
-            return pad_l + plot_w / 2
-        return pad_l + plot_w * index / (len(batches) - 1)
-
-    def y_at(value: float) -> float:
-        return pad_t + plot_h * (1 - (value - y_min) / (y_max - y_min))
-
-    bands = []
-    for index, bound in enumerate(bounds):
-        left = pad_l if index == 0 else (x_at(index - 1) + x_at(index)) / 2
-        right = width - pad_r if index == len(bounds) - 1 else (x_at(index) + x_at(index + 1)) / 2
-        color = BOUND_COLORS.get(bound, BOUND_COLORS[UNKNOWN_BOUND])
-        bands.append(
-            f"<rect x='{left:.1f}' y='{pad_t}' width='{max(right - left, 0):.1f}' height='{plot_h}' "
-            f"fill='{color}' fill-opacity='0.16'></rect>"
-        )
+    y_max = max(finite, default=0.0)
+    y_max = y_max * 1.12 if y_max > 0 else 1.0
+    pad_r = 40
+    positions, pad_t, plot_h, grid = _batch_axes(batches, width, height, pad_r, y_max, "整网时延")
     oom_layer: list[str] = []
     oom_indexes = [index for index, is_oom in enumerate(oom or ()) if is_oom and index < len(batches)]
     if oom_indexes:
         first_oom = oom_indexes[0]
-        boundary_x = x_at(first_oom)
+        boundary_x = positions[first_oom]
+        # Keep a visible red strip when only the very last batch is out of memory.
+        end_x = max(width - pad_r, boundary_x + 10)
         oom_layer.extend(
             [
-                f"<rect class='oom-region' x='{boundary_x:.1f}' y='{pad_t}' width='{max(width - pad_r - boundary_x, 0):.1f}' "
+                f"<rect class='oom-region' x='{boundary_x:.1f}' y='{pad_t}' width='{end_x - boundary_x:.1f}' "
                 f"height='{plot_h}' fill='#b42318' fill-opacity='0.075'/>",
                 f"<line class='oom-boundary' x1='{boundary_x:.1f}' y1='{pad_t}' x2='{boundary_x:.1f}' y2='{pad_t + plot_h}' "
                 "stroke='#b42318' stroke-width='1.5' stroke-dasharray='5 4'/>",
+                f"<g transform='translate({boundary_x:.1f} {pad_t + 3})'>"
+                "<rect x='-23' width='46' height='21' rx='5' fill='#b42318'/>"
+                "<text y='15' text-anchor='middle' class='oom first-oom-label'>OOM</text></g>",
             ]
         )
     coords = []
@@ -1102,17 +1132,15 @@ def _latency_chart(
         is_oom = bool(oom and index < len(oom) and oom[index])
         if value is None:
             continue
-        x = x_at(index)
-        y = y_at(value)
+        x = positions[index]
+        y = pad_t + plot_h * (1 - value / y_max)
         coords.append(f"{x:.1f},{y:.1f}")
         share = None if shares is None or index >= len(shares) else shares[index]
         share_text = "" if share is None else f" · 占整网 {share:.1f}%"
         available = None if available_gb is None or index >= len(available_gb) else available_gb[index]
-        oom_text = ""
-        if is_oom:
-            oom_text = " · OOM"
-            if available is not None:
-                oom_text += f" · 可用显存 {available:.2f} GB"
+        oom_text = " · OOM" if is_oom else ""
+        if available is not None:
+            oom_text += f" · 可用显存 {available:.2f} GB"
         label = (
             f"{title} · batch {batch} · {metric + ' ' if metric else ''}{value:.3f} ms · "
             f"{BOUND_LABELS.get(bound, bound)}{share_text}{oom_text}"
@@ -1121,9 +1149,10 @@ def _latency_chart(
             _point_mark(
                 x,
                 y,
-                4.5,
+                5,
                 "#b42318" if is_oom else BOUND_COLORS.get(bound, BOUND_COLORS[UNKNOWN_BOUND]),
                 label,
+                stroke="white",
             )
         )
         dots[-1] = dots[-1].replace(
@@ -1131,49 +1160,20 @@ def _latency_chart(
             f"class='point network-point{' oom-point' if is_oom else ''}' data-batch='{batch}'",
             1,
         )
-        if is_oom and oom_indexes and index == oom_indexes[0]:
-            label_x = min(x + 8, width - pad_r - 28)
-            label_y = max(y - 10, pad_t + 13)
-            dots.append(f"<text x='{label_x:.1f}' y='{label_y:.1f}' class='oom first-oom-label'>OOM</text>")
-    y_ticks = []
-    for step in range(4):
-        value = y_max * step / 3
-        y = y_at(value)
-        y_ticks.append(
-            f"<line x1='{pad_l}' y1='{y:.1f}' x2='{width - pad_r}' y2='{y:.1f}' stroke='#e4ddd2'/>"
-            f"<text x='{pad_l - 8}' y='{y + 4:.1f}' text-anchor='end' class='tick'>{value:.3g}</text>"
-        )
-    x_labels = []
-    for index, batch in enumerate(batches):
-        x_labels.append(
-            f"<text x='{x_at(index):.1f}' y='{height - 12}' text-anchor='middle' class='tick'>{batch}</text>"
-        )
-    changes = bound_transitions(
-        list(zip(batches, bounds)),
-        lambda item: item[1],
-        lambda item: item[0],
-    )
-    markers = []
-    for change in changes:
-        index = batches.index(change.batch_size)
-        x = x_at(index)
-        markers.append(
-            f"<line x1='{x:.1f}' y1='{pad_t}' x2='{x:.1f}' y2='{pad_t + plot_h}' "
-            f"stroke='#1c1915' stroke-dasharray='3 3'/>"
-            f"<text x='{x + 4:.1f}' y='{pad_t + 14}' class='marker'>"
-            f"{html.escape(BOUND_LABELS.get(change.previous, change.previous))} → "
-            f"{html.escape(BOUND_LABELS.get(change.current, change.current))}</text>"
-        )
+        if not is_oom and len(batches) <= 9:
+            # Leave the y-axis tick labels clear on the leftmost data point.
+            badge_x = max(positions[0] + 32, x) if len(batches) > 1 else x
+            dots.append(
+                f"<g class='latency-badge' transform='translate({badge_x:.1f} {y - 31:.1f})'>"
+                "<rect x='-31' width='62' height='21' rx='5' fill='#087e83'/>"
+                f"<text y='15' text-anchor='middle'>{value:.4g}</text></g>"
+            )
     return (
         f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='{html.escape(title)} latency'>"
-        + "".join(bands)
+        + "".join(grid)
         + "".join(oom_layer)
-        + "".join(y_ticks)
-        + "".join(x_labels)
-        + (f"<polyline fill='none' stroke='#1c1915' stroke-width='2' points='{' '.join(coords)}'/>" if coords else "")
+        + (f"<polyline fill='none' stroke='#087e83' stroke-width='2.3' points='{' '.join(coords)}'/>" if coords else "")
         + "".join(dots)
-        + "".join(markers)
-        + f"<text x='{pad_l}' y='12' class='axis'>ms</text>"
         + "</svg>"
     )
 
@@ -1204,10 +1204,8 @@ def _top_trend_chart(report: LatencyReport) -> str:
     batches = [point.batch_size for point in report.points]
     if not names or not batches:
         return "<p class='note'>没有算子数据。</p>"
-    width, height = 960, 420
-    pad_l, pad_r, pad_t, pad_b = 58, 150, 18, 36
-    plot_w = width - pad_l - pad_r
-    plot_h = height - pad_t - pad_b
+    width, height = 960, 400
+    pad_r = 205
     prepared = [(name, *_series_values(report, name)) for name in names]
     labels = _operator_labels(names)
     finite = [value for _name, values, _bounds, _shares in prepared for value in values if value is not None]
@@ -1215,25 +1213,24 @@ def _top_trend_chart(report: LatencyReport) -> str:
     if y_max <= 0:
         y_max = 1.0
 
-    def x_at(index: int) -> float:
-        if len(batches) == 1:
-            return pad_l + plot_w / 2
-        return pad_l + plot_w * index / (len(batches) - 1)
-
-    def y_at(value: float) -> float:
-        return pad_t + plot_h * (1 - value / y_max)
-
-    parts = []
-    for step in range(4):
-        value = y_max * step / 3
-        y = y_at(value)
-        parts.append(
-            f"<line x1='{pad_l}' y1='{y:.1f}' x2='{width - pad_r}' y2='{y:.1f}' stroke='#e4ddd2'/>"
-            f"<text x='{pad_l - 8}' y='{y + 4:.1f}' text-anchor='end' class='tick y-tick' "
-            f"data-step='{step}'>{value:.3g}</text>"
-        )
-    for index, batch in enumerate(batches):
-        parts.append(f"<text x='{x_at(index):.1f}' y='{height - 12}' text-anchor='middle' class='tick'>{batch}</text>")
+    positions, pad_t, plot_h, parts = _batch_axes(batches, width, height, pad_r, y_max, "单次平均时延")
+    # Pack labels by last sample height into an independent lane outside the grid.
+    # Extra series remain selectable from the sidebar.
+    endpoints: dict[str, tuple[int, float]] = {}
+    for name, values, _, _ in prepared:
+        for index in reversed(range(len(values))):
+            value = values[index]
+            if value is not None:
+                endpoints[name] = (index, value)
+                break
+    visible = sorted(list(endpoints)[: plot_h // 25], key=lambda key: -endpoints[key][1])
+    label_y = {}
+    last = pad_t - 13
+    for rank, name in enumerate(visible):
+        target = pad_t + plot_h * (1 - endpoints[name][1] / y_max)
+        limit = pad_t + plot_h - 11 - (len(visible) - rank - 1) * 25
+        last = min(limit, max(last + 25, target))
+        label_y[name] = last
     for series_index, (name, values, bounds, shares) in enumerate(prepared):
         color = SERIES_COLORS[series_index % len(SERIES_COLORS)]
         all_coords: list[str] = []
@@ -1243,8 +1240,8 @@ def _top_trend_chart(report: LatencyReport) -> str:
             if value is None:
                 previous = None
                 continue
-            x = x_at(index)
-            y = y_at(value)
+            x = positions[index]
+            y = pad_t + plot_h * (1 - value / y_max)
             all_coords.append(f"{x:.1f},{y:.1f}")
             bound = bounds[index]
             change = ""
@@ -1257,43 +1254,54 @@ def _top_trend_chart(report: LatencyReport) -> str:
                 f"{name} · batch {batches[index]} · analytic avg {value:.3f} ms · "
                 f"{BOUND_LABELS.get(bound, bound)}{change}{share_text}"
             )
-            radius = 5 if change else 3.5
+            radius = 6 if change else 4.6
             dots.append(
                 _point_mark(
                     x,
                     y,
                     radius,
-                    BOUND_COLORS.get(bound, color),
+                    color,
                     label,
-                    stroke=color,
+                    stroke="white",
                 )
             )
             dots[-1] = dots[-1].replace(
                 "class='point'",
-                f"class='point' data-x='{x:.1f}' data-value='{value:.8f}' data-base-y='{y:.1f}'",
+                f"class='point' data-x='{x:.1f}' data-value='{value:.12g}' data-base-y='{y:.1f}'",
                 1,
             )
         if len(all_coords) > 1:
-            dots.insert(0, f"<polyline fill='none' stroke='{color}' stroke-width='2' points='{' '.join(all_coords)}'/>")
-        present = [(index, value) for index, value in enumerate(values) if value is not None]
-        if present:
-            last_index, last_value = present[-1]
-            label_x = x_at(last_index) + 8
-            label_y = y_at(last_value) + (series_index % 3 - 1) * 12
+            dots.insert(
+                0, f"<polyline fill='none' stroke='{color}' stroke-width='2.3' points='{' '.join(all_coords)}'/>"
+            )
+        if name in endpoints:
+            index, value = endpoints[name]
+            y = pad_t + plot_h * (1 - value / y_max)
+            anchor = label_y.get(name, y)
+            x = width - pad_r + 28
+            short = labels[name].split(" · shape ")[0]
+            short = short if len(short) <= 32 else short[:31] + "…"
+            hidden = "" if name in label_y else " hidden"
+            if index == len(batches) - 1 and len(batches) > 1:
+                dots.append(
+                    f"<line class='series-leader' x1='{positions[index] + 6:.1f}' y1='{y:.1f}' "
+                    f"x2='{x}' y2='{anchor:.1f}' stroke='{color}' stroke-opacity='.65'{hidden}/>"
+                )
             dots.append(
-                f"<text class='series-label' x='{label_x:.1f}' y='{label_y:.1f}' fill='{color}' "
-                f"data-value='{last_value:.8f}' data-base-y='{label_y:.1f}'>"
-                f"{html.escape(labels[name])}</text>"
+                f"<g class='series-label' data-value='{value:.12g}' data-base-y='{anchor:.1f}' "
+                f"data-overflow='{int(name not in label_y)}'{hidden}>"
+                f"<title>{html.escape(name)}</title>"
+                f"<rect x='{x}' y='{anchor - 10.5:.1f}' width='174' height='21' rx='5' fill='{color}'/>"
+                f"<text x='{x + 8}' y='{anchor + 4:.1f}'>{html.escape(short)}</text></g>"
             )
         parts.append(
             f"<g class='op-series' data-op='{html.escape(name, quote=True)}' "
             f"data-label='{html.escape(labels[name], quote=True)}'>" + "".join(dots) + "</g>"
         )
-    parts.append(f"<text x='{pad_l}' y='12' class='axis'>ms</text>")
     return (
         "<div id='op-compare'><svg viewBox='0 0 "
         + f"{width} {height}' role='img' data-plot-top='{pad_t}' data-plot-height='{plot_h}' "
-        + f"data-y-max='{y_max:.8f}' role='img' aria-label='top operator latency trends'>"
+        + f"data-y-max='{y_max:.12g}' aria-label='top operator latency trends'>"
         + "".join(parts)
         + "</svg></div>"
     )
@@ -1426,7 +1434,7 @@ def _network_table(report: LatencyReport) -> str:
 _STYLE = """
 body{margin:0;background:#f4f5f7;color:#1f2430;
 font:14px/1.5 ui-sans-serif,system-ui,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif}
-body>*{max-width:1360px}
+body>*{max-width:1360px;box-sizing:border-box;font-variant-numeric:tabular-nums}
 header.page,p,section{margin-left:auto;margin-right:auto}
 header.page{background:#fff;border:1px solid #e6e8ee;border-radius:16px;
 margin:20px auto 0;padding:20px 22px 16px}
@@ -1437,22 +1445,22 @@ h1{font-size:22px;font-weight:650;letter-spacing:-.02em;margin:0 0 4px}
 button{border:1px solid #e6e8ee;background:#fff;color:#1f2430;border-radius:8px;
 padding:6px 10px;font:13px/1.3 ui-sans-serif,system-ui,sans-serif;cursor:pointer;white-space:nowrap}
 button:hover{border-color:#c5cad3}
-h2{font-size:16px;font-weight:650;margin:14px 0 6px}
+h2{font-size:17px;font-weight:650;margin:0;letter-spacing:-.2px}
 h3{font-size:13px;font-weight:650;margin:12px 0 4px;color:#4b5160}
 .meta,.note{color:#6b7280;margin:0}.note{margin:4px 0 0;padding-left:18px}.note li{margin:2px 0}
 .header-kicker{margin:1px 0 0;color:#6b7280;font-size:12px}
 .meta-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.meta-badges span{display:inline-flex;align-items:center;
 padding:3px 8px;border:1px solid #e3e6ec;background:#f7f8fa;border-radius:999px;color:#4b5563;font-size:11px}
-.command{margin-top:14px;padding-top:12px;border-top:1px solid #eef0f4}
-.command-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#6b7280;font-size:12px}
+.command{position:relative;margin-top:14px;padding-top:10px;border-top:1px solid #eef0f4}
+.command summary{cursor:pointer;line-height:31px;font-weight:600;font-size:13px;width:fit-content}
+.command #copy-command{position:absolute;right:0;top:10px}
 #command-text{margin:8px 0 0;padding:12px 14px;background:#f7f8fa;color:#1f2430;border:1px solid #e6e8ee;
 border-radius:10px;overflow:auto;white-space:pre;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-section{background:#fff;border:1px solid #e6e8ee;border-radius:16px;margin:14px auto;padding:6px 18px 16px}
-header.page section.command{background:transparent;border:0;border-radius:0;margin:14px 0 0;
-padding:12px 0 0;border-top:1px solid #eef0f4}
-.section-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0 4px;padding:7px 9px;
-background:#f7f8fa;border:1px solid #e7e9ee;border-radius:9px}.section-readout{margin:0!important;color:#4b5563;font-size:11px}
-.section-tools .legend{padding:0;justify-content:flex-end;flex:0 0 auto}
+section{background:white;border:1px solid #e1e5eb;border-radius:14px;margin:14px auto;padding:16px 18px}
+.section-tools{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px;
+padding:10px 12px;background:#f3f8fa;border-radius:8px}.section-readout{margin:0;color:#23495c;font-size:13px;overflow-wrap:anywhere}
+.section-tools .legend{padding:0;flex:0 0 auto}
+.point:hover .dot,.point:focus .dot{stroke:#192d45;stroke-width:2.5}
 .point{cursor:pointer}
 .point .hit{fill:transparent}
 .point.on .dot{stroke:#111827;stroke-width:2.5}
@@ -1463,27 +1471,33 @@ font:12px/1.4 ui-sans-serif,system-ui,sans-serif;padding-top:.3rem}
 .view-switch{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:8px 0 10px}.view-mode{display:flex}
 .view-switch .view-button{border-radius:0;margin-left:-1px}.view-switch .view-button:first-child{border-radius:8px 0 0 8px}
 .view-switch .view-button:last-child{border-radius:0 8px 8px 0}.view-button.on{background:#111827;color:#fff}
-.op-analysis{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:12px;align-items:start}
-.chart-intro{grid-column:1/-1;margin:0;padding:7px 10px;border:1px solid #e1e5eb;border-radius:9px;background:#f8f9fb;color:#626977;font-size:11px}
+.op-analysis,.network-analysis{display:grid;grid-template-columns:minmax(0,1fr) 258px;gap:12px 16px;align-items:start}
+.network-analysis{margin-bottom:12px}
+.chart-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.chart-intro{margin:10px 0;color:#59667a;font-size:13px}
 .chart-intro strong{color:#374151}.chart-intro i{padding:0 6px;color:#b0b5bf;font-style:normal}
-#op-compare{min-width:0;border:1px solid #e6e8ee;border-radius:12px;padding:8px;background:#fff}
-.operator-filter{border:1px solid #d8dde6;border-radius:12px;background:#f8f9fb;padding:10px;max-height:430px;overflow:auto}
+#op-compare,.batch-plot{min-width:0;overflow-x:auto;background:#fff}
+#op-compare svg,.batch-plot svg{min-width:710px}
+.operator-filter,.network-batch-panel{border:1px solid #e3e9ef;border-radius:11px;background:#f7f9fb;padding:12px}
+.operator-filter{max-height:clamp(300px,28vw,396px);overflow:auto}
 .filter-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
 #toggle-all-names{padding:4px 7px;border:1px solid #d4d9e2;border-radius:6px;background:#fff;color:#4b5563;font-size:11px}
 #toggle-all-names:hover{border-color:#9ca3af;color:#111827}
 .filter-reset{font-size:11px!important;padding:4px 7px!important;width:auto!important}.filter-help{margin:0 0 8px;color:#6b7280;font-size:11px}
 .filter-row-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-radius:8px}
 .filter-row-wrap:hover{background:#eef1f5}.filter-row-wrap .tag.filter-row:hover{background:transparent}
-.full-name-toggle{margin-right:5px;padding:3px 6px;border:1px solid #d4d9e2;border-radius:6px;background:#fff;color:#4b5563;font-size:10px;white-space:nowrap}
+.full-name-toggle{grid-area:1/2;align-self:end;z-index:1;margin:0 5px 10px 0;padding:3px 6px;border:1px solid #d4d9e2;border-radius:6px;background:#fff;color:#4b5563;font-size:10px;white-space:nowrap}
 .full-name-toggle:hover{border-color:#9ca3af;color:#111827}.full-name-detail{grid-column:1/-1;margin:0 6px 7px;padding:7px 8px;border-radius:7px;background:#fff;border:1px solid #e1e5eb}
 .full-name-detail code{display:block;overflow-wrap:anywhere;color:#374151;font:10px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.tag.filter-row{display:flex;width:100%;align-items:center;gap:8px;text-align:left;border:0;border-radius:8px;background:transparent;
+.tag.filter-row{display:grid;grid-area:1/1/2/-1;grid-template-columns:10px minmax(0,1fr);width:100%;align-items:center;gap:2px 7px;text-align:left;border:0;border-radius:8px;background:transparent;
 padding:7px 6px;color:#374151}.tag.filter-row:hover{background:#eef1f5}.tag.filter-row.on{background:#e5e7eb;color:#111827}
-.tag.filter-row i{width:10px;height:10px;flex:0 0 10px;border-radius:50%}.tag.filter-row span{min-width:0;display:block}
-.tag.filter-row b{display:block;overflow:hidden;text-overflow:ellipsis}.tag.filter-row small{display:block;color:#7b8190;font-size:10px}
-.tag.filter-row em{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+.tag.filter-row i{width:10px;height:10px;flex:0 0 10px;border-radius:50%}.tag.filter-row span{display:contents}
+.tag.filter-row b{grid-column:2;white-space:normal;overflow-wrap:anywhere;text-wrap:balance;font-size:12px;letter-spacing:-.25px}.tag.filter-row small{grid-column:2;margin-right:54px;color:#627287;font-size:10px;white-space:normal}
+.tag.filter-row em{grid-column:2;margin-right:54px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 color:#4b5563;font:10px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.series-label{font:600 10px/1 ui-sans-serif,system-ui,sans-serif;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+.series-label{cursor:pointer}.series-label text,.latency-badge text,.first-oom-label{font:650 12px system-ui,sans-serif;fill:white}
+.series-label:hover rect{stroke:#172337;stroke-width:1.5}
+.latency-badge,.series-leader{pointer-events:none}
 .operator-details{max-width:none!important;margin:14px 0 0!important;padding:0!important;border:1px solid #dfe3ea!important;
 border-radius:12px!important;overflow:hidden;background:#fff!important}
 .detail-heading{display:flex;align-items:baseline;gap:10px;padding:10px 14px;background:#f6f7f9;border-bottom:1px solid #e5e7eb}
@@ -1509,40 +1523,37 @@ details{margin:3px 0;color:#6b7280;font-size:12px}summary{cursor:pointer;white-s
 details code{display:block;margin-top:5px;padding:7px 8px;background:#f1f3f6;border-radius:7px;
 overflow-wrap:anywhere;color:#374151;font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 svg{width:100%;height:auto;display:block}
-.tick,.axis{font:11px/1 ui-sans-serif,system-ui,sans-serif;fill:#6b7280}
-.marker{font:11px/1 ui-sans-serif,system-ui,sans-serif;fill:#1f2430}
-.oom{font:11px/1 ui-sans-serif,system-ui,sans-serif;fill:#b42318;font-weight:650}
-.oom-badge rect{fill:#fff7f6;stroke:#efb0aa}.oom-badge line{stroke:#b42318;stroke-width:1;stroke-dasharray:2 2}
-.oom-memory{fill:#8f2d24;font:8px/1 ui-sans-serif,system-ui,sans-serif}.bar-label{fill:#fff;font:600 9px/1 ui-sans-serif,system-ui,sans-serif}
-.oom-summary{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:8px 0 12px;padding:8px 10px;
+.tick,.axis{font:12px system-ui,sans-serif;fill:#58677b}
+.oom-summary{max-height:96px;overflow:auto;display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:8px 0 12px;padding:8px 10px;
 border:1px solid #f0c7c3;background:#fff8f7;border-radius:9px;color:#8f2d24;font-size:11px}
 .oom-summary>strong{font-size:12px}.oom-summary span{display:inline-flex;gap:5px;padding:3px 7px;background:#fff;border:1px solid #f1d6d3;border-radius:999px}
 .oom-summary small{color:#9a5b55}
-.network-analysis{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:12px;align-items:start;margin-top:10px}
-.network-analysis>svg{box-sizing:border-box;border:1px solid #e6e8ee;border-radius:12px;padding:8px;background:#fff}
-.network-batch-panel{border:1px solid #d8dde6;border-radius:12px;background:#f8f9fb;padding:10px;max-height:360px;overflow:auto}
-.network-batch-panel .filter-head{position:sticky;top:-10px;z-index:2;margin:-10px -10px 0;padding:10px 10px 5px;background:#f8f9fb}
-.network-batch-row{display:block;width:100%;border:0;background:transparent;text-align:left;padding:7px 7px;border-radius:8px}
-.network-batch-row:hover,.network-batch-row.on{background:#e5e7eb}.network-batch-row span{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.network-batch-row b{font-size:12px}.network-batch-row strong{font-size:11px;font-variant-numeric:tabular-nums}
-.network-batch-row small{display:block;color:#6b7280;font-size:10px}.network-batch-row.oom-row small{color:#b42318}
+.batch-list{max-height:308px;overflow:auto}
+.network-batch-row,.batch-cols{display:grid;width:100%;grid-template-columns:1fr 1.15fr 1.2fr;gap:4px;
+text-align:right;padding:8px 4px;box-sizing:border-box}
+.network-batch-row{border:0;background:transparent;font-size:13px;font-variant-numeric:tabular-nums}
+.batch-cols{font-size:12px;color:#627287;margin-top:4px}
+.network-batch-row span:first-child,.batch-cols span:first-child{text-align:left}
+.network-batch-row i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.network-batch-row:hover,.network-batch-row.on,.tag.filter-row.on{background:#e5edf3;color:#172337}
+.network-batch-row.oom-row span:last-child{color:#b42318}
+.batch-summary{margin-top:6px;border-top:1px solid #dfe7ee;padding:10px 4px 0;color:#59667a;font-size:12px}
 table{border-collapse:collapse;width:100%;background:#fff;margin:8px 0 4px;font-size:13px}
 th,td{text-align:right;padding:8px 10px;border-bottom:1px solid #eef0f4;font-variant-numeric:tabular-nums}
 th:nth-child(3),td:nth-child(3),th:last-child,td:last-child{text-align:left}
 th{font-size:12px;color:#6b7280;font-weight:650}
 tr:hover td{background:#fafbfc}
 @media(max-width:1000px){
-.op-analysis{grid-template-columns:1fr}.operator-filter{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+.op-analysis,.network-analysis{grid-template-columns:minmax(0,1fr)}.operator-filter{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
 gap:2px 10px;max-height:300px}.filter-head,.filter-help{grid-column:1/-1}.tag.filter-row{min-width:0}
-.network-analysis{grid-template-columns:1fr}.network-batch-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
-gap:2px 10px;max-height:260px}.network-batch-panel .filter-head,.network-batch-panel .filter-help{grid-column:1/-1}
+.batch-list{max-height:165px}
 }
 @media(max-width:720px){
 body>*{max-width:calc(100% - 16px)}header.page{margin-top:8px;padding:14px}
-section{padding:4px 12px 12px;margin-top:8px}.page-top{align-items:center}.meta{font-size:12px}
-h1{font-size:18px}.toolbar{flex:0 0 auto}.command-bar{flex-wrap:nowrap}
+section{padding:12px;margin-top:8px}.page-top{align-items:center}.meta{font-size:12px}
+h1{font-size:18px}.toolbar{flex:0 0 auto}
 #command-text{font-size:11px}.operator-filter{grid-template-columns:1fr;max-height:320px}
-.network-batch-panel{grid-template-columns:1fr;max-height:300px}
+.chart-head{gap:0}
 .view-switch{margin:8px 0}.grid{grid-template-columns:1fr}table{display:block;overflow-x:auto;white-space:nowrap}
 .section-tools{align-items:flex-start;flex-direction:column}.section-tools .legend{width:100%;justify-content:flex-start;flex-wrap:nowrap;overflow-x:auto}
 }
@@ -1561,6 +1572,8 @@ function selectOp(name){
   document.querySelector('.detail-empty')?.toggleAttribute('hidden',!all);
   const compare=document.getElementById('op-compare');
   if(compare) compare.hidden=false;
+  const readout=document.getElementById('point-readout');
+  if(readout) readout.textContent=all ? '已显示全部算子，点击圆点查看详情。' : name;
   tags.forEach(btn=>btn.classList.toggle('on', btn.dataset.op===name));
   rescaleCompare(name);
 }
@@ -1584,6 +1597,10 @@ function rescaleCompare(name){
       pointCoords.push(`${Number(point.dataset.x)},${nextY}`);
     });
     series.querySelectorAll('.series-label').forEach(label=>{
+      const overflow=label.dataset.overflow==='1';
+      series.querySelector('.series-leader')?.toggleAttribute('hidden',name!=='*' || overflow);
+      label.toggleAttribute('hidden',name==='*' && overflow);
+      if(name==='*'){label.removeAttribute('transform');return;}
       const value=Number(label.dataset.value);
       const baseY=Number(label.dataset.baseY);
       const nextY=top+height*(1-value/max);
@@ -1595,9 +1612,17 @@ function rescaleCompare(name){
     });
   });
   svg.querySelectorAll('.y-tick').forEach(tick=>{
-    tick.textContent=(max*Number(tick.dataset.step)/3).toPrecision(3).replace(/\\.?0+$/,'');
+    tick.textContent=Number((max*Number(tick.dataset.step)/5).toPrecision(4)).toString();
   });
 }
+document.querySelectorAll('.series-label').forEach(label=>{
+  const text=label.querySelector('text');
+  if(text.getComputedTextLength?.()>158){
+    text.setAttribute('lengthAdjust','spacingAndGlyphs');
+    text.setAttribute('textLength','158');
+  }
+  label.addEventListener('click',()=>selectOp(label.parentElement.dataset.op));
+});
 tags.forEach(btn=>btn.addEventListener('click',()=>selectOp(btn.dataset.op)));
 document.querySelectorAll('.full-name-toggle').forEach(btn=>btn.addEventListener('click',()=>{
   const detail=btn.parentElement?.querySelector('.full-name-detail');

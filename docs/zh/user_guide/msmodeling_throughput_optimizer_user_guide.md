@@ -755,7 +755,7 @@ python -m cli.inference.throughput_optimizer Qwen/Qwen3-32B \
 
 #### 多设备 HTML 散点图
 
-在同一条命令的 `--device` 后列出设备型号，用 `--html-file` 指定输出文件。优化器会生成可离线打开的 HTML 和同名 JSON。设备用颜色区分，并行策略用点的形状区分。可切换横轴、筛选系列、点击散点或表格行查看读数。
+在同一条命令的 `--device` 后列出设备型号，用 `--html-file` 指定输出文件。优化器会生成可离线打开的 HTML 和同名 JSON。设备用颜色区分，并行策略用点的形状区分。可切换横轴、筛选系列、点击散点或表格行查看读数。默认按当前横轴从小到大连接同一设备、同一并行策略的有效点。取消勾选“显示连线”即可只看散点。
 
 ```bash
 msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_0_6b \
