@@ -62,6 +62,66 @@ def _report() -> LatencyReport:
     )
 
 
+def test_report_round_trip_preserves_overlapping_components_and_top_k():
+    import json
+
+    from cli.inference.reports.latency import report_from_payload, report_payload
+
+    report = _report()
+    report.top_k = 1
+    point = report.points[0]
+    point.classified = BoundShare(memory_s=0.006)
+    point.components = BoundShare(memory_s=0.007, mma_s=0.003)
+    sample = point.operators[1]
+    sample.name = "aten.add [B, 4]"
+    sample.input_shapes = "[B, 4]"
+    sample.op_name = "aten.add"
+    sample.share = BoundShare(memory_s=0.009, mma_s=0.002)
+    data = json.loads(json.dumps(report_payload(report)))
+    assert len(data["top_operators"]) > report.top_k
+    restored = report_from_payload(data)
+    assert restored == report
+    assert report_payload(restored) == data
+
+
+def test_legacy_report_uses_total_operator_latency():
+    from cli.inference.reports.latency import report_from_payload, report_payload
+
+    data = report_payload(_report())
+    del data["top_k"]
+    sample = data["points"][0]["operators"][0]
+    del sample["components_s"], sample["op_name"]
+    sample.update(name="aten.mm [B, 4]", input_shapes="[B, 4]")
+    restored = report_from_payload(data)
+    op = restored.points[0].operators[0]
+    assert op.op_name == "aten.mm"
+    assert op.input_shapes == "[B, 4]"
+    assert op.calls == 2
+    assert op.share.total_s() == op.total_s
+    assert restored.top_k == len(data["top_operators"])
+
+
+def test_matmul_and_grouped_curves_follow_weight_across_batches():
+    from cli.inference.reports.latency import canonical_input_shapes
+
+    report = _report()
+    for point in report.points:
+        batch = point.batch_size
+        mm = canonical_input_shapes(f"[{batch}, 4], [4, 8]", batch, "aten.mm")
+        assert mm == "[B, 4], [4, 8]"
+        shapes = f"{batch}x[{batch}, 4], {batch}x[4, 8]"
+        point.operators = (
+            OperatorSample("aten.mm", 0.001, 1, BoundShare(), f"[{batch}, 4], [4, 8]", "aten.mm"),
+            OperatorSample("grouped", 0.002, 1, BoundShare(), shapes, "grouped"),
+            OperatorSample("aten.mm", 0.003, 1, BoundShare(), f"[{batch}, 4], [4, 16]", "aten.mm"),
+        )
+    assert set(report.top_operators()) == {
+        "aten.mm [B, 4], [4, 8]",
+        "aten.mm [B, 4], [4, 16]",
+        "grouped nx[tokens, 4], nx[4, 8]",
+    }
+
+
 def test_bound_follows_is_compute_bound() -> None:
     tied = BoundShare(memory_s=0.004, mma_s=0.004, communication_s=0.010)
     compute = BoundShare(memory_s=0.004, mma_s=0.005, communication_s=0.020)

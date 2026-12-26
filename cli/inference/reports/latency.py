@@ -618,6 +618,8 @@ def report_payload(report: LatencyReport) -> dict[str, Any]:
                     "calls": sample.calls,
                     "bound": sample.bound,
                     "components_percent": sample.share.percent(),
+                    "components_s": asdict(sample.share),
+                    "op_name": sample.op_name,
                     "input_shapes": sample.input_shapes,
                     "network_share_percent": _network_share(sample.total_s, point.latency_s),
                 }
@@ -629,6 +631,8 @@ def report_payload(report: LatencyReport) -> dict[str, Any]:
                 "oom": point.oom,
                 "memory_available_gb": point.memory_available_gb,
                 "bound": point.bound,
+                "classified_s": asdict(point.classified),
+                "components_s": asdict(point.components),
                 "classified_percent": point.classified.percent(),
                 "components_percent": point.components.percent(),
                 "operators": operators,
@@ -651,6 +655,7 @@ def report_payload(report: LatencyReport) -> dict[str, Any]:
         "performance_model": report.performance_model,
         "network_summary": describe_bounds(report.points, lambda point: point.bound, "整网"),
         "transitions": [asdict(item) for item in report.network_transitions()],
+        "top_k": report.top_k,
         "top_operators": top,
         "command": report.command,
         "points": points,
@@ -664,7 +669,12 @@ def _network_share(operator_s: float, network_s: Optional[float]) -> Optional[fl
     return operator_s / network_s * 100.0
 
 
-def _share_from_percent(percent: Mapping[str, float], scale: float) -> BoundShare:
+def _restore_share(data: Mapping[str, Any], key: str, scale: float) -> BoundShare:
+    """Preserve overlapping component times. Only legacy reports need an estimated scale."""
+    seconds = data.get(f"{key}_s")
+    if seconds is not None:
+        return BoundShare(**seconds)
+    percent = data.get(f"{key}_percent", {})
     weight = scale if scale > 0 else 1.0
 
     def _part(key: str) -> float:
@@ -685,12 +695,16 @@ def report_from_payload(payload: Mapping[str, Any]) -> LatencyReport:
         operators = []
         for raw_operator in raw_point.get("operators", []):
             latency_s = float(raw_operator["latency_ms"]) / 1e3
+            calls = int(raw_operator.get("calls", 0))
+            name = raw_operator["name"]
             operators.append(
                 OperatorSample(
-                    name=raw_operator["name"],
+                    name=name,
+                    op_name=raw_operator.get("op_name", name.split(" ", 1)[0]),
+                    input_shapes=raw_operator.get("input_shapes", ""),
                     latency_s=latency_s,
-                    calls=int(raw_operator.get("calls", 0)),
-                    share=_share_from_percent(raw_operator.get("components_percent", {}), latency_s),
+                    calls=calls,
+                    share=_restore_share(raw_operator, "components", latency_s * calls),
                 )
             )
         raw_latency = raw_point.get("latency_ms")
@@ -701,8 +715,8 @@ def report_from_payload(payload: Mapping[str, Any]) -> LatencyReport:
             SweepPoint(
                 batch_size=int(raw_point["batch_size"]),
                 latency_s=latency_s,
-                classified=_share_from_percent(raw_point.get("classified_percent", {}), scale),
-                components=_share_from_percent(raw_point.get("components_percent", {}), scale),
+                classified=_restore_share(raw_point, "classified", scale),
+                components=_restore_share(raw_point, "components", scale),
                 operators=tuple(operators),
                 memory_available_gb=None if raw_available is None else float(raw_available),
                 oom=bool(raw_point.get("oom", False)),
@@ -720,6 +734,6 @@ def report_from_payload(payload: Mapping[str, Any]) -> LatencyReport:
         quantize_linear=payload["quantize_linear"],
         performance_model=payload["performance_model"],
         points=points,
-        top_k=len(payload.get("top_operators") or []) or 10,
+        top_k=int(payload.get("top_k", len(payload.get("top_operators") or []) or 10)),
         command=str(payload.get("command") or ""),
     )
