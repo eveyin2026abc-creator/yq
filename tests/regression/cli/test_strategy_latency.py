@@ -162,7 +162,7 @@ def test_strategy_comparison_uses_global_batch_and_two_phases(monkeypatch) -> No
     page = render_strategy_html(report)
     assert "Global Batch ÷ DP" in page
     assert "not divisible" in page
-    assert "Per-DP Batch" in page
+    assert ">Per-DP Batch</th>" in page
 
 
 def test_mtp_itl_folds_full_decode_step_by_average_tokens(monkeypatch) -> None:
@@ -233,12 +233,11 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
     )
     page = render_strategy_html(report)
     payload = strategy_payload(report)
-    assert "Batch size – TTFT" in page
-    assert "Batch size – ITL" in page
-    assert "ITL · Decode/MTP" in page
-    assert page.count("<svg") == 2
-    assert page.index('id="frontier"') < page.index("class='metric-tabs'")
-    assert 'id="pf-tabs"' in page and 'id="pf-best"' in page
+    assert page.count("<svg") == 1
+    assert "Prefill · TTFT" in page and "Decode · ITL" in page
+    assert "id='metric-y'" in page and "id='best'" in page
+    assert "id='as-table'" in page and "id='lines'" in page
+    assert page.count("class='strategy-filters'") == 1
     assert "<script src" not in page
     assert "data-strategy='TP1'" in page
     assert "data-strategy='TP2'" in page
@@ -251,9 +250,9 @@ def test_strategy_report_contains_ttft_itl_curves_and_filters(monkeypatch) -> No
     assert '"PingFang SC"' in page
     assert "Token/step" not in page
     assert "Decode step ms" not in page
-    assert "Per-DP Batch" not in page
+    assert ">Per-DP Batch</th>" not in page
     assert "id='metric-x'" in page and "E2E Normalized Interactivity" in page
-    assert "class='strategy-details' open" in page
+    assert "<details class='strategy-details'>" in page
     assert page.count("scope='colgroup'") == 2
     assert page.count("scope='row'") == len(report.batch_sizes)
     assert "Prefill 阶段从请求开始到首个 Token" in page
@@ -292,12 +291,9 @@ def test_strategy_report_marks_sla_timeout_region(monkeypatch) -> None:
         itl_sla_ms=50,
     )
     page = render_strategy_html(report)
-    assert page.count("class='sla-timeout-region'") == 2
-    assert "id='metric-extent'" in page
-    assert page.count("class='metric-tags'") == 2
-    assert page.count("class='metric-point'") == 2
-    assert "SLA 10000 ms" in page
-    assert "SLA 50 ms" in page
+    assert "sla-timeout-region" in page and "id='extent'" in page
+    assert report.ttft_sla_ms == 10000 and report.itl_sla_ms == 50
+    assert page.count("<svg") == 1
     assert "TTFT 超时" in page
     assert "ITL 超时" in page
 
@@ -334,9 +330,9 @@ def test_metrics_can_select_prefill_or_decode_only(monkeypatch) -> None:
     page = render_strategy_html(report)
     assert calls == ["prefill"]
     assert page.count("<svg") == 1
-    assert "Batch size – TTFT" in page
-    assert "Batch size – ITL" not in page
-    assert "id='metric-x'" not in page
+    assert "Prefill · TTFT" in page
+    assert "Decode · ITL" not in page
+    assert "id='metric-x'" in page
     assert ">ITL</th>" not in page
 
 

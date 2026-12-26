@@ -82,15 +82,15 @@ msmodeling inference text-generate Qwen/Qwen3-32B \
 
 Open `decode.html` offline to inspect network and operator latencies. The underlying data is in `decode.json`. For a single batch, `--html-file` is optional. To compare fixed parallel strategies, repeat `--strategy` as shown in the [multi-device example](msmodeling_throughput_optimizer_user_guide.md).
 
-The first plot in both the network and single-device strategy reports compares per-user speed and estimated per-device throughput. Select a batch or strategy on the right. Clear the optimal-point filter to see all valid samples. The frontier excludes out-of-memory and missing results while retaining them in the original report.
+The first plot in the network report compares per-user speed and estimated per-device throughput. Select a batch or strategy on the right. Clear the optimal-point filter to see all valid samples. The frontier excludes out-of-memory and missing results while retaining them in the original report.
 
 - For Decode, divide 1,000 by ITL in milliseconds for tokens per second per user, then multiply by the global batch and divide by device count. Strategy ITL already includes MTP acceptance. Multi-token network reports without an accepted-token estimate display steps instead.
 - For Prefill, divide batch times input length by execution time in seconds and device count. Strategy reports use model-side TTFT.
 - For tokens per dollar, enter the cost in USD per device-hour on the page. The price is temporary. These estimates use model execution times and exclude service queuing and scheduling overhead.
 
-When the same strategy and batch have valid TTFT and ITL values, both strategy charts default to E2E Normalized Interactivity. This estimates per-user speed including time to first token as `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)`. The assumed output length L defaults to 1,024 tokens. Change it on either chart to update both horizontal axes. The vertical axis stays specific to the selected phase. Reports with only one phase omit this option.
+The strategy report combines both phases in one chart. Prefill shows TTFT by global batch by default. Decode shows ITL. Switch the vertical axis to throughput per device or select latency on the horizontal axis to compare throughput at different latencies. Selecting a strategy filters both the chart and table.
 
-The latency chart can switch back to Global Batch. Switch between TTFT and ITL or show the full SLA range. Selecting a strategy filters the chart and the table together. Each row compares strategies at the same global batch. Per-replica batch is shown for DP greater than one. The details start collapsed for more than eight batches or 24 samples.
+For paired TTFT and ITL samples at the same batch and strategy, choose E2E Normalized Interactivity to include the wait for the first token. Estimated per-user speed is `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)`. Adjust the assumed output length L on the chart. It defaults to 1,024 tokens.
 
 #### Configure per-weight quantization with JSON
 
