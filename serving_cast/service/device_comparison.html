@@ -121,6 +121,7 @@ function filters(id,keys,set){
 function status(p){
  if(p.oom)return "显存不足";
  if(!Number.isFinite(p.latency))return p.error||"无有效数据";
+ if(Array.isArray(p.sla_failures))return p.sla_failures.length?p.sla_failures.join("、")+" 超时":"达标";
  const sla=limit();
  if(sla===null)return "正常";
  return p.latency>sla?short()+" 超时":"达标";
@@ -236,7 +237,7 @@ function draw(){
   const desc=title.join(" · ");
   const point=svg("path",{class:"point",tabindex:0,role:"button","aria-label":desc,
    transform:"translate("+px+" "+py+")",d:marker(p.strategy),fill:color(p.device),
-   stroke:sla!==null&&p.latency>sla?"#cb4638":"white","stroke-width":1.5});
+   stroke:status(p).endsWith("超时")?"#cb4638":"white","stroke-width":1.5});
   const info=document.createElementNS(chart.namespaceURI,"title");info.textContent=desc;point.append(info);
   point.onmouseenter=point.onfocus=()=>read(p);
   point.onmouseleave=point.onblur=()=>read(selected);

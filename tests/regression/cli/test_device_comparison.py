@@ -154,3 +154,36 @@ def test_write_comparison_round_trip(tmp_path):
     assert payload["command"] is command
     with pytest.raises(ValueError, match="Expected .html"):
         write_comparison(str(output.with_suffix(".txt")), payload)
+
+
+@pytest.mark.parametrize("phase", ["mixed", "decode"])
+def test_report_checks_both_limits_and_worst_request(phase):
+    args = SimpleNamespace(
+        enable_optimize_prefill_decode_ratio=False,
+        disagg=phase == "decode",
+        ttft_limits=10,
+        tpot_limits=4,
+    )
+    frame = pd.DataFrame(
+        {
+            "parallel": ["TP1"] * 4,
+            "concurrency": [1, 2, 3, 4],
+            "token/s": [90] * 4,
+            "memory_left_gb": [1] * 4,
+            "ttft": [11, 10, 11, 10],
+            "tpot": [3] * 4,
+            "max_request_tpot_ms": [4, 5, float("nan"), 4],
+        }
+    )
+    config = SimpleNamespace(ttft_limits=None, tpot_limits=4)
+    rows = list(
+        _scatter_rows(
+            [SimpleNamespace(get_summary_df=lambda: frame, data_config=config)],
+            args,
+            "A",
+        )
+    )
+    first = ["TTFT"] if phase == "mixed" else []
+    assert [r["sla_failures"] for r in rows] == [first, ["TPOT"], first + ["TPOT"], []]
+    assert all(r["latency"] == 3 for r in rows)
+    assert "sla_failures" not in frame

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from serving_cast.service.optimizer_summary import (
+    latency_sla_masks,
     render_cross_device_comparison,
     render_cross_hardware_disagg_decode,
     render_cross_hardware_disagg_prefill,
@@ -621,6 +622,26 @@ class MultiDeviceComparisonRows:
     scatter: list[dict] = field(default_factory=list)
 
 
+def _scatter_sla(frame, args, phase):
+    """Evaluate enabled limits only, without removing any plotted rows."""
+    ttft = getattr(args, "ttft_limits", None) if phase in ("mixed", "prefill") else None
+    tpot = getattr(args, "tpot_limits", None) if phase in ("mixed", "decode") else None
+    if not (ttft and ttft > 0 or tpot and tpot > 0):
+        return frame
+    values = frame.reindex(columns=frame.columns.union(["ttft", "tpot"], sort=False))
+    ttft_ok, tpot_ok = latency_sla_masks(
+        values,
+        ttft if ttft and ttft > 0 else math.inf,
+        tpot if tpot and tpot > 0 else math.inf,
+    )
+    return frame.assign(
+        sla_failures=[
+            [name for name, ok in (("TTFT", first), ("TPOT", other)) if not ok]
+            for first, other in zip(ttft_ok, tpot_ok)
+        ]
+    )
+
+
 def _scatter_rows(results, args, device):
     """Reuse the terminal plot's memory filter without applying additional SLO cutoffs."""
     for result in results:
@@ -644,7 +665,7 @@ def _scatter_rows(results, args, device):
         except ValueError as exc:
             logger.warning("Skipping scatter data for %s: %s", device, exc)
             continue
-        for row in frame.to_dict("records"):
+        for row in _scatter_sla(frame, args, phase).to_dict("records"):
             try:
                 x, y, ms = map(float, (row["concurrency"], row["token/s"], row[latency]))
             except (TypeError, ValueError) as exc:
@@ -659,6 +680,7 @@ def _scatter_rows(results, args, device):
                 "batch": x,
                 "throughput": y,
                 "latency": ms,
+                **({"sla_failures": row["sla_failures"]} if "sla_failures" in row else {}),
             }
         if phase == "ratio":
             break

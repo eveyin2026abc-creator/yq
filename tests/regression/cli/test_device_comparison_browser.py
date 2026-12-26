@@ -25,21 +25,30 @@ import pytest
 from serving_cast.service.device_comparison import render_comparison
 
 
-@pytest.mark.parametrize("limit", [None, 0, -1, 4])
+@pytest.mark.parametrize("limit", [None, 0, -1, 4, 6])
 def test_optimizer_chart_runtime(tmp_path, limit):
     browser = shutil.which("chromium") or shutil.which("google-chrome") or shutil.which("chrome")
     if not browser:
         pytest.skip("Headless Chrome or Chromium required")
+    phase = "mixed" if limit == 6 else "decode"
     page = render_comparison(
         {
             "kind": "optimizer",
             "model": "Qwen",
             "command": "msmodeling inference throughput-optimizer Qwen",
             "devices": ["A"],
-            "phases": ["decode"],
-            "limits": {"tpot": limit},
+            "phases": [phase],
+            "limits": {"tpot": limit, "ttft": 10},
             "points": [
-                dict(device="A", phase="decode", strategy="TP2", batch=b, latency=ms, throughput=tps)
+                dict(
+                    device="A",
+                    phase=phase,
+                    strategy="TP2",
+                    batch=b,
+                    latency=ms,
+                    throughput=tps,
+                    **({"sla_failures": ["TTFT" if b == 2 else "TPOT"]} if limit == 6 else {}),
+                )
                 for b, ms, tps in [(2, 5, 400), (8, 4, 2000)]
             ],
         }
@@ -82,12 +91,14 @@ def test_optimizer_chart_runtime(tmp_path, limit):
         check=True,
         timeout=30,
     )
-    enabled = limit == 4
+    enabled = limit in (4, 6)
     assert json.loads(result.stdout.split("<body>", 1)[1].split("</body>", 1)[0]) == {
         "lines": [True, False],
         "points": 2,
-        "late": int(enabled),
-        "statuses": ["TPOT 超时", "达标"] if enabled else ["正常", "正常"],
+        "late": 2 if limit == 6 else int(enabled),
+        "statuses": ["TTFT 超时", "TPOT 超时"]
+        if limit == 6
+        else (["TPOT 超时", "达标"] if enabled else ["正常", "正常"]),
         "region": enabled,
         "guide": enabled,
     }
