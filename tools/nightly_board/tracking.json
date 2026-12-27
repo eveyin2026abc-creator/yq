@@ -486,6 +486,11 @@
       "commit": "0c59013b9",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-master-20261228-0400.log": {
+      "commit": "fdbc9d228",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
