@@ -73,15 +73,10 @@ def run_report(path, *options):
 
 
 @pytest.mark.parametrize(
-    "model_args",
-    [
-        ("MODEL", "--num-queries", "1", "2"),
-        ("--num-queries", "1", "2", "MODEL"),
-        ("--num-queries", "1", "2", "--model-id", "MODEL"),
-    ],
+    "model_args", ["MODEL --num-queries 1 2", "--num-queries 1 2 MODEL", "--num-queries 1 2 --model-id MODEL"]
 )
 def test_arg_parse_with_model_before_or_after_batches_preserves_model_and_batch_order(model_args):
-    args = text_generate.arg_parse(["--query-length", "1", *model_args, "--html-file", "report.html"])
+    args = text_generate.arg_parse(["--query-length", "1", *model_args.split(), "--html-file", "report.html"])
     check_output("model and batches", (args.model_id, args.num_query_sweep), ("MODEL", [1, 2]))
 
 
@@ -202,8 +197,14 @@ def test_wheel_outside_source_tree_generates_decode_report(tmp_path, monkeypatch
     check = "import sys; sys.path.insert(0, sys.argv.pop(1)); from cli.main import main; sys.exit(main())"
     cmd = [sys.executable, "-I", "-c", check, str(installed), "inference", "text-generate", str(Path(MODEL).resolve())]
     cmd.extend("--device TEST_DEVICE --num-hidden-layers-override 1 --num-queries 1".split())
-    cmd.extend("--query-length 1 --context-length 32 --decode --html-file decode.html".split())
+    cmd.extend("--query-length 1 --context-length 32 --html-file --decode".split())
     result = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, f"expected exit 0, got {result.returncode}: {result.stderr}"
-    html = (tmp_path / "decode.html").read_text(encoding="utf-8")
+    files = list(tmp_path.glob("*.html"))
+    check_output("report count", len(files), 1)
+    assert re.fullmatch(r"qwen3_dense_0_6b-decode-batch-latency-\d{8}-\d{6}\.html", files[0].name), (
+        f"expected timestamp, got {files[0]}"
+    )
+    assert f"Wrote {files[0]}" in result.stderr, f"expected log for {files[0]}, got {result.stderr!r}"
+    html = files[0].read_text(encoding="utf-8")
     assert "整网执行时延" in html, f"expected 整网执行时延 in wheel output, got {html[:160]!r}"

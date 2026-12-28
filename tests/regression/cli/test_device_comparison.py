@@ -112,38 +112,11 @@ def test_throughput_optimizer_with_blocked_html_parent_exits_one_and_reports_pat
     blocked = tmp_path / "file"
     blocked.write_text("not a directory", encoding="utf-8")
     output = blocked / "report.html"
+    cmd = [sys.executable, "-m", "cli.main", "inference", "throughput-optimizer", str(model)]
+    cmd.extend("--device TEST_DEVICE ATLAS_950_486T_96G --num-devices 1 --tp-sizes 1 --pp-sizes 1".split())
+    cmd.extend("--input-length 16 --output-length 1 --disagg --ttft-limit 200 --batch-range 1 1 --jobs 1".split())
     result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "cli.main",
-            "inference",
-            "throughput-optimizer",
-            str(model),
-            "--device",
-            "TEST_DEVICE",
-            "ATLAS_950_486T_96G",
-            "--num-devices",
-            "1",
-            "--tp-sizes",
-            "1",
-            "--pp-sizes",
-            "1",
-            "--input-length",
-            "16",
-            "--output-length",
-            "1",
-            "--disagg",
-            "--ttft-limit",
-            "200",
-            "--batch-range",
-            "1",
-            "1",
-            "--jobs",
-            "1",
-            "--html-file",
-            str(output),
-        ],
+        [*cmd, "--html-file", str(output)],
         capture_output=True,
         text=True,
         timeout=180,

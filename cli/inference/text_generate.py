@@ -37,6 +37,8 @@ from tensor_cast import config, device_profiles  # noqa: F401
 from tensor_cast.core.compilation_config import apply_compilation_config
 
 from ..utils import (
+    announce_auto_html,
+    auto_html_path,
     LOG_FORMAT,
     argv_has_option,
     draft_method,
@@ -301,6 +303,8 @@ def main():
         if sum(arg.split("=", 1)[0] == "--device" for arg in raw_argv) > 1:
             parser.error("Pass --device once; use throughput-optimizer for multiple devices")
         args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
+        if args.output is None:
+            args.output = auto_html_path(args, "strategy-latency")
         command = format_text_generate_command(raw_argv)
         return run_strategy_report(args, command, parser, html_only=True)
 
@@ -375,6 +379,9 @@ def main():
     logger.info("ModelRunner initialization completed: %s", model_runner)
 
     html_file = getattr(args, "html_file", None)
+    auto_html = html_file is None and "--html-file" in raw_argv
+    if auto_html:
+        html_file = auto_html_path(args, "batch-latency")
     if html_file:
         from cli.inference.reports.output import emit_report
         from cli.inference.reports.sweep import sweep_loaded_runner
@@ -399,6 +406,8 @@ def main():
             )
         report.command = format_text_generate_command(raw_argv)
         emit_report(report, html_file, build_argparser(_CLI_SPEC))
+        if auto_html:
+            announce_auto_html(html_file)
         return 0
 
     logger.info("Running inference...")

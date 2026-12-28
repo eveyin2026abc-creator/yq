@@ -74,7 +74,7 @@ For MoE models, you can use `--quantize-non-expert-linear-action` to specify an 
 
 Use the network report to see how latency changes with batch size. Use the strategy report to compare specific parallel configurations. To search for configurations across hardware profiles, see [multi-device throughput](msmodeling_throughput_optimizer_user_guide.md#multi-device-html-scatter-plots).
 
-Run the examples from the repository root. Choose any output path ending in `.html` after `--html-file`. All chart data is embedded, so you only need to share the HTML file. The option writes no companion JSON and leaves explicit exports such as traces unchanged.
+Run the examples from the repository root. Choose any output path ending in `.html` after `--html-file`. All chart data is embedded, so you only need to share the HTML file. The command exits after writing the report. Open the HTML directly in a browser. No server is required. The option writes no companion JSON and leaves explicit exports such as traces unchanged. Pass `--html-file` alone to write `<model>-<phase>-batch-latency-<timestamp>.html` or `<model>-<phase>-strategy-latency-<timestamp>.html` in the current directory. By default the terminal shows the full path.
 
 ##### Inspect network and operator latency
 
@@ -105,8 +105,6 @@ Choose one device profile and one phase. The example defaults to Prefill (TTFT),
 - Select a strategy to filter the chart and table. Enter an optional SLA in ms for TTFT or ms/token for ITL. Clear the field or reload to reset the highlight without affecting simulation.
 - Decode output tokens per second per device equal `1000 × global batch / ITL_ms / device count`. Strategy ITL accounts for MTP acceptance. For multi-token steps without an accepted-token estimate, network reports show step rate only.
 - Prefill input tokens per second per device equal `global batch × input length / execution seconds / device count`. Strategy reports use model-side TTFT. Estimates exclude service queuing. For tokens per dollar, enter the hourly cost in USD per device.
-
-The command exits after writing the report. Open the HTML directly in a browser. No server is required.
 
 #### Configure per-weight quantization with JSON
 

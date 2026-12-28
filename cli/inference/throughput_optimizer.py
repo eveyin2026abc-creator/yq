@@ -38,6 +38,8 @@ from tensor_cast import device_profiles  # noqa: F401  (registers device profile
 from tensor_cast.core.compilation_config import apply_compilation_config
 
 from ..utils import (
+    announce_auto_html,
+    auto_html_path,
     check_device_targets,
     configure_logging,
     draft_method,
@@ -440,6 +442,9 @@ def main():
     plot_curves_allowed = len(device_targets) == 1 and not isinstance(args.input_length, str)
 
     output = getattr(args, "html_file", None)
+    auto_html = output is None and "--html-file" in sys.argv[1:]
+    if auto_html:
+        output = auto_html_path(args, "device-throughput")
     if output and (not output.lower().endswith(".html") or getattr(args, "target_qps", None) is not None):
         logger.error("--html-file requires an .html path and a sweep without --target-qps.")
         return 1
@@ -482,6 +487,8 @@ def main():
                 },
                 html_only=True,
             )
+            if auto_html:
+                announce_auto_html(output)
         except (OSError, ValueError) as exc:
             logger.error("Failed to write HTML comparison report to %s: %s", output, exc)
             return 1

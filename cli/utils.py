@@ -19,6 +19,8 @@ import logging
 import os
 import re
 import sys
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from cli.spec_cli import (
@@ -338,6 +340,27 @@ def require_model_id(parser: argparse.ArgumentParser, args: argparse.Namespace) 
     args.model_id = model_id
     if hasattr(args, "model_id_positional"):
         delattr(args, "model_id_positional")
+
+
+def auto_html_path(args: argparse.Namespace, kind: str) -> str:
+    """Name a report from the model basename and the selected phase."""
+    model = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(args.model_id).name).strip("._-")[:100] or "model"
+    phase = "" if kind == "device-throughput" else ("decode-" if args.decode else "prefill-")
+    base = Path.cwd() / f"{model}-{phase}{kind}-{datetime.now():%Y%m%d-%H%M%S}"
+    path = Path(f"{base}.html")
+    index = 1
+    while path.exists():
+        path = Path(f"{base}-{index}.html")
+        index += 1
+    return str(path)
+
+
+def announce_auto_html(path: str) -> None:
+    """Show the generated filename when default logging suppresses the writer's INFO message."""
+    if not logging.getLogger().isEnabledFor(logging.INFO) and not argv_has_option(
+        sys.argv[1:], "--log-level", "--log_level", "-q", "--quiet"
+    ):
+        print(f"Wrote {path}", file=sys.stderr)
 
 
 def argv_has_option(argv, *option_names: str) -> bool:

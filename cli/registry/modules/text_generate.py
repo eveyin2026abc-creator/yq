@@ -196,13 +196,14 @@ DUMP_OP_BOUND_RESULTS = Param(
 
 HTML_FILE = Param(
     name="html-file",
+    nargs="?",
     data_type="string",
     default=None,
     group="Debug",
     cli_metavar="<FILE>",
     cli_help=(
         "Write an HTML latency and bound report for the batches in --num-queries. "
-        "Required when more than one batch is given. "
+        "Required for multiple batches. Omit FILE for a timestamped report in the current directory. "
         "Leaves the metrics table, --dump-op-bound-results, --chrome-trace-file, "
         "and --export-empirical-metrics-file unchanged. With several batches, "
         "those files are written once per batch as name.batchN.ext."
@@ -598,7 +599,7 @@ SPEC = ModuleSpec(
         EXPORT_EMPIRICAL_METRICS,
     ],
     validators=[
-        ValidatorRef(name="textGenerateBatchReport", fn=V.text_generate_batch_report),
+        ValidatorRef(name="textGenerateBatchReport", fn=V.text_generate_batch_report, wants_provided=True),
         ValidatorRef(name="linearQuantMma", fn=V.linear_quant_mma),
         ValidatorRef(name="prefillDecodeMutex", fn=V.prefill_decode_mutex, wants_provided=True),
         ValidatorRef(name="productEqNumDevices", fn=V.product_eq_num_devices),
@@ -657,7 +658,7 @@ STRATEGY_SPEC = ModuleSpec(
         S.QUANTIZE_LINEAR_ACTION.override(default=S.QuantizeLinearAction.DISABLED, cli_dest="quantize_linear"),
         Param(name="performance-model", data_type="string", default="analytic", choices=["analytic"]),
         NUM_HIDDEN_LAYERS_OVERRIDE.override(cli_dest="num_hidden_layers"),
-        HTML_FILE.override(default="latency-trend.html", cli_dest="output", cli_help="Standalone HTML output path."),
+        HTML_FILE.override(default="latency-trend.html", cli_dest="output", cli_help="Optional HTML path."),
     ],
     validators=[
         ValidatorRef(name="prefillDecodeMutex", fn=V.prefill_decode_mutex, wants_provided=True),

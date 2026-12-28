@@ -755,7 +755,7 @@ python -m cli.inference.throughput_optimizer Qwen/Qwen3-32B \
 
 #### 多设备 HTML 散点图
 
-在仓库根目录运行下例，在相同卡数和时延上限下搜索两种设备的并行配置。用 `--html-file` 自定义报告路径，打开 `multi-device.html` 即可离线比较，无需同名 JSON。
+在仓库根目录运行下例，在相同卡数和时延上限下搜索两种设备的并行配置。用 `--html-file` 自定义报告路径，打开 `multi-device.html` 即可离线比较，无需同名 JSON。单独传入 `--html-file` 时，当前目录会生成 `模型-device-throughput-时间戳.html`，默认在终端显示完整路径。
 
 ```bash
 msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_0_6b \

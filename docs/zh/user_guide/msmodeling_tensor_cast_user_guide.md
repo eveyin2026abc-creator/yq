@@ -74,7 +74,7 @@ MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影�
 
 想看一个模型随并发变化的时延，使用整网报告。想比较指定的并行方案，使用多策略报告。想让优化器搜索配置并比较硬件，参见[多设备吞吐对比](msmodeling_throughput_optimizer_user_guide.md#多设备-html-散点图)。
 
-在仓库根目录运行以下示例。`--html-file` 后的路径和文件名可自定，扩展名为 `.html`。图表数据已内嵌，只需分享这一个文件。该选项不会额外写入同名 JSON，也不改变显式指定的 Trace 等导出。
+在仓库根目录运行以下示例。`--html-file` 后的路径和文件名可自定，扩展名为 `.html`。图表数据已内嵌，只需分享这一个文件。命令写完报告后即退出。用浏览器直接打开 HTML，无需启动服务。该选项不会额外写入同名 JSON，也不改变显式指定的 Trace 等导出。单独传入 `--html-file` 时，当前目录会生成 `模型-阶段-batch-latency-时间戳.html` 或 `模型-阶段-strategy-latency-时间戳.html`，默认在终端显示完整路径。
 
 ##### 查看整网和算子时延
 
@@ -105,8 +105,6 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
 - 点击策略筛选图表与明细。SLA 输入框用于标记超时区域，TTFT 用 ms，ITL 用 ms/token。清空或刷新可取消标注，不影响仿真。
 - Decode 单卡输出吞吐为 `1000 × 全局批次 ÷ ITL（ms）÷ 卡数`。策略报告的 ITL 已考虑 MTP 平均产出。整网报告在多 Token 步缺少平均产出时只展示步速。
 - Prefill 单卡输入吞吐为 `全局批次 × 输入长度 ÷ 执行秒数 ÷ 卡数`，策略报告使用模型侧 TTFT。吞吐估算不含服务排队开销。选择每美元 Token 数时，在页面输入每卡每小时的美元成本。
-
-命令写完报告后即退出。用浏览器直接打开 HTML，无需启动服务。
 
 #### 使用 JSON 配置逐权重量化
 

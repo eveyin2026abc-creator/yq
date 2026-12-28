@@ -44,11 +44,12 @@ DEVICES = Param(
 
 HTML_FILE = Param(
     name="html-file",
+    nargs="?",
     data_type="string",
     default=None,
     group="Debug",
     cli_metavar="<FILE>",
-    cli_help="Write an offline throughput scatter plot for all devices and strategies.",
+    cli_help="Write a throughput report. Omit FILE for a timestamped report in the current directory.",
 )
 
 # Request (2 params)

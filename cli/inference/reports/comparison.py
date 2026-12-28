@@ -89,11 +89,7 @@ def strategies_from_args(args: argparse.Namespace) -> list[StrategySpec]:
 
 
 def run_strategy_report(
-    args: argparse.Namespace,
-    command: str,
-    parser: argparse.ArgumentParser,
-    *,
-    html_only: bool = False,
+    args: argparse.Namespace, command: str, parser: argparse.ArgumentParser, *, html_only: bool = False
 ) -> int:
     """Compare fixed strategies on one device profile."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")

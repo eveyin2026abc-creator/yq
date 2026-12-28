@@ -49,19 +49,12 @@ def write_strategy_report(
     if html_only:
         return html_path, None
     json_path = html_path.with_suffix(".json")
-    json_path.write_text(
-        json.dumps(strategy_payload(report), indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    json_path.write_text(json.dumps(strategy_payload(report), indent=2, ensure_ascii=False), encoding="utf-8")
     return html_path, json_path
 
 
 def emit_report(
-    report: LatencyReport | StrategyLatencyReport,
-    output: str,
-    parser: argparse.ArgumentParser,
-    *,
-    html_only: bool = False,
+    report: LatencyReport | StrategyLatencyReport, output: str, parser: argparse.ArgumentParser, *, html_only=False
 ) -> Path:
     """Write the requested report and log its output paths."""
     try:
