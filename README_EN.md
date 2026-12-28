@@ -210,6 +210,28 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
   --html-file multi-device.html
 ```
 
+**Model and operator latency**  Select a point to inspect latency, bottlenecks and memory status for a batch.
+
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_32b \
+  --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
+  --decode --device TEST_DEVICE --dump-op-bound-results \
+  --html-file decode.html
+```
+
+**Parallel strategies**  Switch between Prefill and Decode to compare time to first token (TTFT), inter-token latency (ITL) and throughput for the specified strategies.
+
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_moe_30b_a3b \
+  --num-queries 1 2 4 8 16 32 64 128 --input-length 4096 --metrics ttft,itl \
+  --strategy tp-size=1 --strategy tp-size=2 --strategy tp-size=4 \
+  --strategy tp-size=2,ep-size=2 --strategy tp-size=4,ep-size=2 --strategy tp-size=4,ep-size=4 \
+  --ttft-limit 10000 --tpot-limit 50 --device TEST_DEVICE --num-hidden-layers-override 2 \
+  --html-file strategies.html
+```
+
+The strategy example uses two layers for a quick preview. Remove `--num-hidden-layers-override 2` to evaluate the full model.
+
 ## 🌐 Live Demo
 
 msModeling provides a Web UI hosted on GitCode that lets you run visual simulations and throughput optimization directly in your browser, with no local installation required. Click [Live Demo](https://gitcode.com/ascend-model-ecosystem/msModeling) to get started.

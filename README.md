@@ -210,6 +210,28 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
   --html-file multi-device.html
 ```
 
+**整网和算子时延**  点击曲线上的点，查看对应批次的时延、性能瓶颈和显存状态。
+
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_32b \
+  --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
+  --decode --device TEST_DEVICE --dump-op-bound-results \
+  --html-file decode.html
+```
+
+**多切分策略对比**  切换 Prefill 和 Decode，比较指定策略的首 Token 时延（TTFT）、Token 间时延（ITL）和吞吐。
+
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_moe_30b_a3b \
+  --num-queries 1 2 4 8 16 32 64 128 --input-length 4096 --metrics ttft,itl \
+  --strategy tp-size=1 --strategy tp-size=2 --strategy tp-size=4 \
+  --strategy tp-size=2,ep-size=2 --strategy tp-size=4,ep-size=2 --strategy tp-size=4,ep-size=4 \
+  --ttft-limit 10000 --tpot-limit 50 --device TEST_DEVICE --num-hidden-layers-override 2 \
+  --html-file strategies.html
+```
+
+多策略示例仅模拟两层，用于快速预览。评估完整模型时请去掉 `--num-hidden-layers-override 2`。
+
 ## 🌐 在线体验
 
 msModeling 在 GitCode 上提供 Web UI 在线体验环境，可直接在浏览器中进行可视化仿真与吞吐寻优，无需本地安装，点击 [在线体验](https://gitcode.com/ascend-model-ecosystem/msModeling) 即可开始体验。

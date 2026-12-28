@@ -18,9 +18,11 @@
 
 from __future__ import annotations
 
-
 from tensor_cast.performance_model.bound_analyzer import COMPUTE_BOUND_MMA, MEMORY_BOUND
 
+from cli.main import main
+from tests.helpers.cli_runner import run_cli_main
+from cli.inference.reports.output import write_report
 from cli.inference.reports.latency import (
     BoundShare,
     LatencyReport,
@@ -339,6 +341,30 @@ def test_html_marks_the_bound_change_and_top_operators() -> None:
     assert "Qwen/Qwen3-0.6B" in page
 
 
+def test_report_uses_text_generate_phase_and_lengths() -> None:
+    from cli.inference.text_generate import arg_parse
+
+    base = ["org/model", "--num-queries", "1", "2", "--html-file", "trend.html"]
+    decode = arg_parse([*base, "--decode", "--query-length", "1", "--context-length", "4096"])
+    prefill = arg_parse([*base, "--prefill", "--query-length", "128"])
+
+    assert decode.decode
+    assert decode.query_length == 1
+    assert decode.context_length == 4096
+    assert decode.num_query_sweep == [1, 2]
+    assert not prefill.decode
+    assert prefill.query_length == 128
+    assert prefill.context_length == 0
+
+
+def test_text_generate_help_lists_report_options() -> None:
+    result = run_cli_main(main, ["inference", "text-generate", "--help"], prog="msmodeling")
+    assert result.returncode == 0
+    assert "--num-queries" in result.stdout
+    assert "--strategy" in result.stdout
+    assert "--html-file" in result.stdout
+
+
 def test_text_generate_command_groups_each_flag() -> None:
     from cli.inference.text_generate import format_text_generate_command
 
@@ -388,6 +414,61 @@ def test_output_paths_stay_unchanged_for_one_batch() -> None:
     assert _scoped_output_path("dir/metrics.json", 32, True) == "dir/metrics.batch32.json"
 
 
+def test_report_output_requires_html_suffix(tmp_path) -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="must end with .html"):
+        write_report(_report(), str(tmp_path / "report.json"))
+    assert not (tmp_path / "report.json").exists()
+
+
+def test_text_generate_one_num_queries_stays_a_single_batch() -> None:
+    from cli.inference.text_generate import arg_parse
+
+    args = arg_parse(["--num-queries", "4", "--query-length", "8", "Qwen/Qwen3-32B", "--device=TEST_DEVICE"])
+
+    assert args.num_queries == 4
+    assert args.num_query_sweep == [4]
+    assert args.html_file is None
+    assert args.html_port is None
+    assert args.html_bind == "127.0.0.1"
+
+
+def test_text_generate_num_queries_list_writes_a_trend() -> None:
+    import pytest
+    from cli.inference.text_generate import arg_parse
+
+    base = ["--query-length", "1", "--context-length", "4096", "--decode", "Qwen/Qwen3-32B", "--device=TEST_DEVICE"]
+    with pytest.raises(SystemExit):
+        arg_parse(["--num-queries", "1", "2", "4", "8", *base])
+
+    args = arg_parse(
+        ["--num-queries", "1", "2", "4", "8", *base, "--dump-op-bound-results", "--html-file", "latency-trend.html"]
+    )
+
+    assert args.num_queries == 1
+    assert args.num_query_sweep == [1, 2, 4, 8]
+    assert args.html_file == "latency-trend.html"
+    assert args.html_port is None
+    assert args.html_bind == "127.0.0.1"
+    assert args.dump_op_bound_results is True
+    assert args.decode is True
+
+
+def test_html_port_requires_html_file_and_defaults_to_localhost() -> None:
+    import pytest
+    from cli.inference.text_generate import arg_parse
+
+    base = ["--num-queries", "1", "--query-length", "1", "Qwen/Qwen3-32B", "--device=TEST_DEVICE"]
+    with pytest.raises(SystemExit):
+        arg_parse([*base, "--html-port", "8771"])
+
+    args = arg_parse([*base, "--html-file", "out.html", "--html-port", "8771"])
+
+    assert args.html_port == 8771
+    assert args.html_bind == "127.0.0.1"
+
+
 def test_html_server_binds_localhost_and_serves_the_file(tmp_path) -> None:
     import threading
     import urllib.request
@@ -408,6 +489,58 @@ def test_html_server_binds_localhost_and_serves_the_file(tmp_path) -> None:
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
+
+
+def test_html_preserves_operator_efficiency_export(tmp_path):
+    from pathlib import Path
+
+    from openpyxl import load_workbook
+
+    from cli.inference import text_generate
+    from tensor_cast.performance_model.op_efficiency_workbook import FULL_SHEET
+
+    model = Path(__file__).resolve().parents[2] / "assets/model_config/qwen3_dense_0_6b"
+
+    def run(stem, *options):
+        path = tmp_path / f"{stem}.xlsx"
+        result = run_cli_main(
+            text_generate.main,
+            [
+                str(model),
+                "--device",
+                "TEST_DEVICE",
+                "--prefill",
+                "--query-length",
+                "16",
+                "--num-hidden-layers-override",
+                "2",
+                "--export-op-efficiency",
+                str(path),
+                "--num-queries",
+                "1",
+                *options,
+            ],
+        )
+        assert result.returncode == 0, result.stderr
+        return [line for line in result.stdout.splitlines() if "[analytic] Execution time:" in line]
+
+    def rows(name):
+        workbook = load_workbook(tmp_path / name, read_only=True)
+        try:
+            return list(workbook[FULL_SHEET].values)
+        finally:
+            workbook.close()
+
+    baseline = run("baseline")
+    assert len(baseline) == 1
+    html = tmp_path / "latency.html"
+    assert run("single", "--html-file", str(html)) == baseline
+    assert html.exists()
+    assert rows("single.xlsx") == rows("baseline.xlsx")
+    times = run("multi", "2", "--html-file", str(html))
+    assert len(times) == 2 and times[:1] == baseline
+    assert rows("multi.batch1.xlsx") == rows("baseline.xlsx")
+    assert rows("multi.batch2.xlsx")
 
 
 def test_aggregate_runtime_shapes_and_components():

@@ -775,6 +775,21 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
 
 散点图复用优化器返回的采样结果，排除显存不足的点。优化器可能跳过或提前停止部分候选，未返回的并发不补点。Prefill 使用输入吞吐与 TTFT，Decode 使用输出吞吐与 TPOT。`--target-qps` 容量规划模式不生成散点图。
 
+如需固定并行策略和全局 Batch，使用 `text-generate` 的 `--strategy` 模式。下例按设备对比 TTFT 和 ITL，可切换曲线与散点。单设备仍生成原策略报告。
+
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
+  --device ATLAS_800_A2_280T_64G ATLAS_950_486T_96G \
+  --strategy tp=1,dp=2 \
+  --strategy tp=2 \
+  --input-length 1024 \
+  --num-queries 2 4 8 16 32 64 \
+  --metrics ttft,itl \
+  --ttft-limit 200 \
+  --tpot-limit 5 \
+  --html-file strategies.html
+```
+
 #### 终端扫描曲线（单设备）
 
 仅评估一个设备配置时，扫描结束后优化器可渲染**终端 ASCII 散点图**，用于查看吞吐量与并发度、延迟在各并行配置下的关系。

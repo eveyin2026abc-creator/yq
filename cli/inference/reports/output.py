@@ -22,6 +22,7 @@ import argparse
 import json
 from pathlib import Path
 
+from cli.inference.reports.latency import LatencyReport, render_html, report_payload
 from cli.inference.reports.strategy import render_strategy_html, strategy_payload
 from cli.inference.reports.sweep import StrategyLatencyReport
 from cli.registry.validators import html_output_path
@@ -36,6 +37,14 @@ def _validated_html_path(output: str) -> Path:
     return path
 
 
+def write_report(report: LatencyReport, output: str) -> tuple[Path, Path]:
+    html_path = _validated_html_path(output)
+    html_path.write_text(render_html(report), encoding="utf-8")
+    json_path = html_path.with_suffix(".json")
+    json_path.write_text(json.dumps(report_payload(report), indent=2, ensure_ascii=False), encoding="utf-8")
+    return html_path, json_path
+
+
 def write_strategy_report(report: StrategyLatencyReport, output: str) -> tuple[Path, Path]:
     html_path = _validated_html_path(output)
     html_path.write_text(render_strategy_html(report, download_name=html_path.name), encoding="utf-8")
@@ -44,12 +53,17 @@ def write_strategy_report(report: StrategyLatencyReport, output: str) -> tuple[P
     return html_path, json_path
 
 
-def emit_report(report: StrategyLatencyReport, output: str, parser: argparse.ArgumentParser) -> Path:
+def emit_report(report: LatencyReport | StrategyLatencyReport, output: str, parser: argparse.ArgumentParser) -> Path:
     """Write both artifacts and print their paths once."""
     try:
-        html_path, json_path = write_strategy_report(report, output)
+        if isinstance(report, StrategyLatencyReport):
+            html_path, json_path = write_strategy_report(report, output)
+        else:
+            html_path, json_path = write_report(report, output)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(f"Wrote {html_path}")
     print(f"Wrote {json_path}")
+    if isinstance(report, LatencyReport):
+        print(report_payload(report)["network_summary"])
     return html_path

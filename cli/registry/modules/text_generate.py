@@ -20,21 +20,48 @@ Defines all text_generate CLI parameters including shared params (from shared.py
 and module-specific params.
 """
 
+import argparse
+
 from cli.registry import shared as S
 from cli.registry import validators as V
 from cli.registry.datatypes import ModuleSpec, Param, ValidatorRef
 
 # ── text_generate-specific parameters ─────────────────────────────
 
+
 # LLM Options (6 params)
+def separate_batch_model(argv: list[str]) -> list[str]:
+    """Keep a trailing positional MODEL out of the variable-length integer argument."""
+    if "--num-queries" not in argv or not argv[0].startswith("-"):
+        return argv
+    if any(token.split("=", 1)[0] in {"--model-id", "--model_id", "--model-path"} for token in argv):
+        return argv
+    start = argv.index("--num-queries") + 1
+    end = start
+    while end < len(argv) and not argv[end].startswith("-"):
+        end += 1
+    if end - start >= 2:
+        try:
+            int(argv[end - 1])
+        except ValueError:
+            # A second positional model or malformed earlier batch still fails normal validation.
+            return [argv[end - 1], *argv[: end - 1], *argv[end:]]
+    return argv
+
+
 NUM_QUERIES = Param(
     name="num-queries",
-    data_type="integer",
+    data_type="integer[]",
+    nargs="+",
     required=True,
     min=1,
     group="Request",
     cli_metavar="<N>",
-    cli_help="Number of parallel inference queries to execute in a single batch.",
+    cli_help=(
+        "Batch size: number of parallel queries. Pass one integer for a single run, "
+        "or several integers such as 1 2 4 8 to simulate each batch. "
+        "Several batches require --html-file."
+    ),
 )
 
 QUERY_LENGTH = Param(
@@ -167,6 +194,44 @@ DUMP_OP_BOUND_RESULTS = Param(
     cli_action="store_true",
     group="Debug",
     cli_help="Dump per-operator memory/communication/MMA/GP bound ratios. [default: off]",
+)
+
+HTML_FILE = Param(
+    name="html-file",
+    data_type="string",
+    default=None,
+    group="Debug",
+    cli_metavar="<FILE>",
+    cli_help=(
+        "Write an HTML latency and bound report for the batches in --num-queries. "
+        "Required when more than one batch is given. "
+        "Leaves the metrics table, --dump-op-bound-results, --chrome-trace-file, "
+        "and --export-empirical-metrics-file unchanged. With several batches, "
+        "those files are written once per batch as name.batchN.ext."
+    ),
+)
+
+HTML_PORT = Param(
+    name="html-port",
+    data_type="integer",
+    default=None,
+    min=1,
+    max=65535,
+    group="Debug",
+    cli_metavar="<PORT>",
+    cli_help=(
+        "After writing --html-file, serve that file's directory on this port until interrupted. "
+        "Requires --html-file. Bind address defaults to 127.0.0.1."
+    ),
+)
+
+HTML_BIND = Param(
+    name="html-bind",
+    data_type="string",
+    default="127.0.0.1",
+    group="Debug",
+    cli_metavar="<ADDR>",
+    cli_help="Listen address for --html-port. [default: 127.0.0.1]",
 )
 
 NUM_HIDDEN_LAYERS_OVERRIDE = Param(
@@ -460,9 +525,20 @@ SPEC = ModuleSpec(
         "# Prefill one query of 128 tokens\n"
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 1 --query-length 128 --device TEST_DEVICE\n"
         "# Decode with tensor parallel\n"
-        "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 8 --query-length 1 --context-length 4096 --decode --tp-size 8"
+        "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 8 --query-length 1 "
+        "--context-length 4096 --decode --tp-size 8\n"
+        "# Latency and bound trend across batch sizes\n"
+        "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 1 2 4 8 "
+        "--query-length 1 --context-length 4096 --decode --device TEST_DEVICE "
+        "--dump-op-bound-results --html-file latency-trend.html --html-port 8771\n"
+        "# Compare fixed strategies (or use --strategy-file for JSON/YAML)\n"
+        "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --input-length 1024 "
+        "--strategy tp=1 --strategy tp=2 --metrics ttft,itl --html-file strategies.html"
     ),
-    cli_output_help="Metrics table on stdout. Optional chrome trace via --chrome-trace-file.",
+    cli_output_help=(
+        "Metrics table on stdout. Optional chrome trace via --chrome-trace-file. "
+        "Optional HTML latency trend via --html-file. Optional local preview via --html-port."
+    ),
     log_options=True,
     requires_model_id=True,
     fields=[
@@ -504,6 +580,9 @@ SPEC = ModuleSpec(
         GRAPH_LOG_URL,
         DUMP_INPUT_SHAPES,
         DUMP_OP_BOUND_RESULTS,
+        HTML_FILE,
+        HTML_PORT,
+        HTML_BIND,
         S.CHROME_TRACE,
         NUM_HIDDEN_LAYERS_OVERRIDE,
         # Parallelism Options
@@ -546,6 +625,7 @@ SPEC = ModuleSpec(
         EXPORT_EMPIRICAL_METRICS,
     ],
     validators=[
+        ValidatorRef(name="textGenerateBatchReport", fn=V.text_generate_batch_report),
         ValidatorRef(name="linearQuantMma", fn=V.linear_quant_mma),
         ValidatorRef(name="prefillDecodeMutex", fn=V.prefill_decode_mutex, wants_provided=True),
         ValidatorRef(name="productEqNumDevices", fn=V.product_eq_num_devices),
@@ -575,4 +655,75 @@ SPEC = ModuleSpec(
         ),
         ValidatorRef(name="profilingDatabaseRequired", fn=V.validate_profiling_database),
     ],
+)
+
+
+# Fixed strategies define their own parallelism and phase lengths. Keep their
+# defaults independent of the ordinary single-run options and the Web UI.
+STRATEGY_SPEC = ModuleSpec(
+    module_id=SPEC.module_id,
+    title="Batch-size latency trends",
+    cli_prog=SPEC.cli_prog,
+    cli_description="Compare batch sizes and explicit parallel strategies in an offline HTML report.",
+    log_options=False,
+    fields=[
+        S.MODEL_ID,
+        NUM_QUERIES.override(required=False, cli_help="Global batch sizes to scan, e.g. --num-queries 1 2 4 8."),
+        Param(name="batch-sizes", data_type="string", default="1,2,4,8,16,32,64", cli_help=argparse.SUPPRESS),
+        Param(
+            name="device",
+            data_type="string[]",
+            nargs="+",
+            cli_action="extend",
+            cli_extra_flags=("devices",),
+            cli_help="Hardware profiles to compare with --strategy. Default: TEST_DEVICE.",
+        ),
+        Param(
+            name="input-length",
+            data_type="integer",
+            default=4096,
+            cli_help="Prompt length used for TTFT and ITL in multi-strategy mode.",
+        ),
+        Param(
+            name="strategy",
+            data_type="string",
+            cli_action="append",
+            default=[],
+            cli_metavar="[NAME:]tp-size=N,pp-size=N,dp-size=N,ep-size=N,dcp-size=N",
+            cli_help="Repeat to compare fixed strategies, e.g. tp=4,ep=2,mtp=2,accept=1.8. "
+            "Name and device count are inferred when omitted. No search is performed.",
+        ),
+        Param(name="strategy-file", data_type="string", cli_help="JSON or YAML file with a strategies list."),
+        Param(
+            name="ttft-limit",
+            data_type="number",
+            cli_extra_flags=("ttft-sla-ms",),
+            cli_dest="ttft_sla_ms",
+            cli_help="TTFT limit in milliseconds.",
+        ),
+        Param(
+            name="tpot-limit",
+            data_type="number",
+            cli_extra_flags=("itl-sla-ms",),
+            cli_dest="itl_sla_ms",
+            cli_help="ITL/TPOT limit in milliseconds per token.",
+        ),
+        Param(name="metrics", data_type="string", default="ttft,itl", cli_help="Metrics: ttft, itl, or ttft,itl."),
+        Param(
+            name="quantize-linear-action",
+            data_type="string",
+            default="DISABLED",
+            cli_extra_flags=("quantize-linear",),
+            cli_dest="quantize_linear",
+        ),
+        Param(name="performance-model", data_type="string", default="analytic", choices=["analytic"]),
+        NUM_HIDDEN_LAYERS_OVERRIDE.override(cli_extra_flags=("num-hidden-layers",), cli_dest="num_hidden_layers"),
+        HTML_FILE.override(
+            default="latency-trend.html",
+            cli_extra_flags=("output",),
+            cli_dest="output",
+            cli_help="HTML output path. A JSON file with the same stem is written beside it.",
+        ),
+    ],
+    validators=[ValidatorRef(name="strategyReport", fn=V.strategy_report)],
 )

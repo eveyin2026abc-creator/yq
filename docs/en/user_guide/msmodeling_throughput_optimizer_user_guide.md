@@ -773,6 +773,21 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
 
 The chart uses the optimizer's returned samples and excludes out-of-memory results. Search may skip candidates or stop early. The chart does not fill gaps. Prefill reports input throughput and TTFT. Decode reports output throughput and TPOT. Capacity planning with `--target-qps` does not support this export.
 
+For fixed strategies and global batches, use `text-generate` with `--strategy`. The following example compares TTFT and ITL across profiles in line or scatter view. A single profile keeps the original strategy report.
+
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
+  --device ATLAS_800_A2_280T_64G ATLAS_950_486T_96G \
+  --strategy tp=1,dp=2 \
+  --strategy tp=2 \
+  --input-length 1024 \
+  --num-queries 2 4 8 16 32 64 \
+  --metrics ttft,itl \
+  --ttft-limit 200 \
+  --tpot-limit 5 \
+  --html-file strategies.html
+```
+
 #### Terminal Sweep Curves (Single Device)
 
 When exactly one device profile is evaluated, the optimizer can render **terminal ASCII scatter plots** after the sweep completes. These plots help inspect how throughput relates to concurrency and latency across parallel configurations.
