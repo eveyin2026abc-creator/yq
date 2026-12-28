@@ -501,6 +501,11 @@
       "commit": "3a5b259ea",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-26.3.0-20261229-0600.log": {
+      "commit": "70177fac8",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
