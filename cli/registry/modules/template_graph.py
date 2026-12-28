@@ -22,16 +22,6 @@ from cli.registry.modules import text_generate as T
 
 DEFAULT_CAPTURE_DIR = './template_runs/captures'
 
-NUM_QUERIES = Param(
-    name='num-queries',
-    data_type='integer',
-    required=True,
-    min=1,
-    group='Request',
-    cli_metavar='<N>',
-    cli_help='Batch size: number of parallel queries.',
-)
-
 CACHE_DIR = Param(name='cache-dir', data_type='string', required=True, cli_help='Capture corpus directory.')
 TEMPLATE = Param(name='template', data_type='string', required=True, cli_help='Template artifact path.')
 COMPILE_MODE = Param(
@@ -45,7 +35,7 @@ REQUEST = [
     S.MODEL_ID,
     S.DEVICE,
     S.NUM_DEVICES.override(default=None),
-    NUM_QUERIES,
+    T.NUM_QUERIES.override(nargs=None, cli_help='Batch size: number of parallel queries.'),
     T.QUERY_LENGTH.override(required=True),
     T.CONTEXT_LENGTH,
     T.DECODE,

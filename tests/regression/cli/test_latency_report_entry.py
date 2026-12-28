@@ -22,6 +22,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -218,3 +219,12 @@ def test_wheel_outside_source_tree_generates_decode_report(tmp_path, monkeypatch
     assert f"Wrote {files[0]}" in result.stderr, f"expected log for {files[0]}, got {result.stderr!r}"
     html = files[0].read_text(encoding="utf-8")
     assert "整网执行时延" in html, f"expected 整网执行时延 in wheel output, got {html[:160]!r}"
+
+
+def test_auto_html_path_skips_existing_reports(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    args = text_generate.arg_parse([MODEL, "--query-length", "1", "--num-queries", "1", "--decode"])
+    with patch.object(Path, "exists", side_effect=[True, True, False]):
+        path = Path(text_generate.auto_html_path(args, "batch-latency"))
+    assert path.parent == tmp_path
+    assert re.fullmatch(r"qwen3_dense_0_6b-decode-batch-latency-\d{8}-\d{6}-2\.html", path.name)
