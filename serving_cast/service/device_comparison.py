@@ -17,8 +17,12 @@
 """Write a self-contained chart and its source data."""
 
 import json
+import logging
 import shlex
 from pathlib import Path
+
+
+logger = logging.getLogger(__name__)
 
 
 def format_command(arguments: list[str]) -> str:
@@ -55,11 +59,10 @@ def write_comparison(output: str, payload: dict, *, html_only: bool = False) -> 
         payload = dict(payload, command=format_command(payload["command"]))
     path.parent.mkdir(parents=True, exist_ok=True)
     html = render_comparison(payload)
-    if html_only:
-        path.write_text(html, encoding="utf-8")
-        print(f"Wrote {path}")
-        return
-    data = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
-    path.with_suffix(".json").write_text(data, encoding="utf-8")
+    if not html_only:
+        data = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+        json_path = path.with_suffix(".json")
+        json_path.write_text(data, encoding="utf-8")
+        logger.info("Wrote %s", json_path)
     path.write_text(html, encoding="utf-8")
-    print(f"Wrote {path} and {path.with_suffix('.json')}")
+    logger.info("Wrote %s", path)

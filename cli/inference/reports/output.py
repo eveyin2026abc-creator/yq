@@ -14,18 +14,22 @@
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
 
-"""Write the HTML, JSON and terminal summary for a text-generate report."""
+"""Write text-generate reports and log their output paths."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import logging
 from pathlib import Path
 
-from cli.inference.reports.latency import LatencyReport, render_html, report_payload
+from cli.inference.reports.latency import LatencyReport, render_html
 from cli.inference.reports.strategy import render_strategy_html, strategy_payload
 from cli.inference.reports.sweep import StrategyLatencyReport
 from cli.registry.validators import html_output_path
+
+
+logger = logging.getLogger(__name__)
 
 
 def _validated_html_path(output: str) -> Path:
@@ -59,7 +63,7 @@ def emit_report(
     *,
     html_only: bool = False,
 ) -> Path:
-    """Write the requested report and print its output paths."""
+    """Write the requested report and log its output paths."""
     try:
         if isinstance(report, StrategyLatencyReport):
             html_path, json_path = write_strategy_report(report, output, html_only=html_only)
@@ -69,9 +73,7 @@ def emit_report(
             json_path = None
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    print(f"Wrote {html_path}")
+    logger.info("Wrote %s", html_path)
     if json_path is not None:
-        print(f"Wrote {json_path}")
-    if isinstance(report, LatencyReport):
-        print(report_payload(report)["network_summary"])
+        logger.info("Wrote %s", json_path)
     return html_path

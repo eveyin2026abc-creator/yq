@@ -54,6 +54,10 @@ def run_report(path, *options):
     before = sibling.read_bytes() if sibling.exists() else None
     result = run_cli_main(main, argv, prog="msmodeling")
     assert result.returncode == 0, f"expected CLI exit 0, got {result.returncode}: {result.stderr}"
+    assert f"msmodeling inference text-generate {MODEL}" not in result.stdout, (
+        f"expected no command echo, got {result.stdout[:240]!r}"
+    )
+    assert f"Wrote {path}" not in result.stdout, f"expected no report path on stdout, got {result.stdout[-240:]!r}"
     after = sibling.read_bytes() if sibling.exists() else None
     assert after == before, f"{sibling}: expected {before!r}, got {after!r}"
     html = path.read_text(encoding="utf-8")

@@ -306,10 +306,6 @@ def main():
         return run_strategy_report(args, command, parser, html_only=True)
 
     args = arg_parse()
-    command = format_text_generate_command(sys.argv[1:])
-    if getattr(args, "html_file", None):
-        print(command)
-        print()
     print_logo()
     configure_std_logging(args, log_format=LOG_FORMAT)
     logger = logging.getLogger(__name__)
@@ -379,13 +375,12 @@ def main():
         )
     logger.info("ModelRunner initialization completed: %s", model_runner)
 
-    sweep = args.num_query_sweep
     html_file = getattr(args, "html_file", None)
     if html_file:
         from cli.inference.reports.output import emit_report
         from cli.inference.reports.sweep import sweep_loaded_runner
 
-        logger.info("Running latency trend for batches %s", " ".join(str(size) for size in sweep))
+        sweep = args.num_query_sweep
         with _BatchOutputs(
             runner=model_runner,
             user_input=user_input,
@@ -403,7 +398,7 @@ def main():
                 before_batch=outputs.before_batch,
                 after_batch=outputs.after_batch,
             )
-        report.command = command
+        report.command = format_text_generate_command(raw_argv)
         emit_report(report, html_file, build_argparser(_CLI_SPEC))
         return 0
 
