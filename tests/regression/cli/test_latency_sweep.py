@@ -312,7 +312,7 @@ def test_batch_and_strategy_validation():
     assert validators.text_generate_batch_report(params) is None
     assert ".html" in validators.html_output_path("out.json")
     assert "--html-file" in validators.text_generate_batch_report({"num-queries": [1, 2]})
-    with pytest.raises(ValueError, match="num_devices"):
+    with pytest.raises(ValueError, match="world_size"):
         StrategySpec("wrong", dp_size=2)
 
 

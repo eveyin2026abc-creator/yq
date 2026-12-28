@@ -33,6 +33,20 @@ from cli.registry.modules.text_generate import STRATEGY_SPEC
 from tests.helpers.cli_runner import run_cli_main
 
 PREFILL_BATCHES = tuple("--device TEST_DEVICE --prefill --query-length 16 --num-queries 1 2".split())
+REMOVED_OPTIONS = (
+    ("--metrics", "itl"),
+    ("--devices", "TEST_DEVICE"),
+    ("--input-length", "16"),
+    ("--batch-sizes", "1,2"),
+    ("--output", "x.html"),
+    ("--quantize-linear", "FP8"),
+    ("--num-hidden-layers", "2"),
+    ("--strategy-file", "a.yaml"),
+    ("--ttft-limit", "200"),
+    ("--tpot-limit", "12"),
+    ("--ttft-sla-ms", "200"),
+    ("--itl-sla-ms", "12"),
+)
 MODEL = "tests/assets/model_config/qwen3_dense_0_6b"
 
 
@@ -79,7 +93,16 @@ def test_arg_parse_with_model_before_or_after_batches_preserves_model_and_batch_
         (("--strategy", "tp=1", "--strategy", "tp=2;tp=1"), "unique"),
         (("--strategy", "tp=1;tp=0"), "positive"),
         (("--strategy", "tp=1;bad=1"), "unknown strategy fields"),
-        (("--strategy", "tp=1;tp=2,ep=3"), "ep_size"),
+        (("--strategy", "tp=1;tp=2,ep=3"), "expert_parallel_size"),
+        (("--strategy", "tp=1;tp=4,pp=4,ep=16"), "pipeline stage world_size (4)"),
+        (("--strategy", "tp=4,dcp=3"), "decode_context_parallel_size"),
+        (("--strategy", "tp=1", "--prefill", "--decode"), "--prefill"),
+        (("--strategy", "tp=1", "--device", "TEST_DEVICE", "ATLAS_950_486T_96G"), "ATLAS_950_486T_96G"),
+        (("--strategy", "tp=1", "--device", "TEST_DEVICE", "--device", "TEST_DEVICE"), "--device"),
+        (("--strategy", "tp=1", "--num-queries", "0"), "--num-queries"),
+        (("--strategy", "tp=1", "--context-length", "-1"), "--context-length"),
+        (("--strategy", "tp=1", "--query-length", "0"), "--query-length"),
+        *[(("--strategy", "tp=1", flag, value), flag) for flag, value in REMOVED_OPTIONS],
         (("--num-queries", "1", "abc"), "--num-queries"),
         (("--num-queries", "0"), "--num-queries"),
         (("--num-queries", "-2"), "--num-queries"),
@@ -97,15 +120,10 @@ def test_text_generate_with_invalid_report_options_exits_two_and_names_argument(
 
 @pytest.mark.parametrize(("phase", "query", "context"), [("prefill", 16, 0), ("decode", 1, 64)])
 def test_text_generate_with_batch_sweep_exports_phase_lengths_and_batches(tmp_path, phase, query, context):
-    report = run_report(
-        tmp_path / "trend.html",
-        *f"--num-queries 1 2 --device TEST_DEVICE --{phase} --query-length {query} --context-length {context}".split(),
-    )
-    check_output(
-        "phase and lengths",
-        (report["phase"], report["query_length"], report["context_length"]),
-        (phase, query, context),
-    )
+    options = f"--num-queries 1 2 --device TEST_DEVICE --{phase} --query-length {query} --context-length {context}"
+    report = run_report(tmp_path / "trend.html", *options.split())
+    actual = report["phase"], report["query_length"], report["context_length"]
+    check_output("phase and lengths", actual, (phase, query, context))
     check_output("batch order", [point["batch_size"] for point in report["points"]], [1, 2])
 
 
@@ -123,6 +141,8 @@ def test_arg_parse_with_single_batch_keeps_scalar_and_disables_export_by_default
             ("--strategy", "tp=1;tp=2", "--strategy", "tp=4"),
             [("TP1", 1, 0, None), ("TP2", 2, 0, None), ("TP4", 4, 0, None)],
         ),
+        (("--strategy", "A:tp=4,pp=4,ep=4"), [("A", 16, 0, None)]),
+        (("--strategy", "B:tp=4,dp=4,ep=16"), [("B", 16, 0, None)]),
         (("--strategy", "tp-size=4,ep-size=2"), [("TP4-EP2", 4, 0, None)]),
         (("--strategy", "tp=4,mtp=2,accept=1.8"), [("TP4-MTP2", 4, 2, 1.8)]),
     ],
@@ -146,37 +166,6 @@ def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(t
     check_output("no SLA", (payload["ttft_sla_ms"], payload["itl_sla_ms"]), (None, None))
     points = [(p["strategy_name"], p["batch_size"], p["error"]) for p in payload["points"]]
     check_output("strategy batches", points, [("TP1", 1, None), ("TP1", 2, None)])
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        ("--prefill", "--decode"),
-        ("--metrics", "itl"),
-        ("--device", "TEST_DEVICE", "ATLAS_950_486T_96G"),
-        ("--device", "TEST_DEVICE", "--device", "ATLAS_950_486T_96G"),
-        ("--devices", "TEST_DEVICE"),
-        ("--input-length", "16"),
-        ("--batch-sizes", "1,2"),
-        ("--num-queries", "0"),
-        ("--output", "x.html"),
-        ("--quantize-linear", "FP8"),
-        ("--num-hidden-layers", "2"),
-        ("--context-length", "-1"),
-        ("--query-length", "0"),
-        ("--strategy-file", "a.yaml"),
-        ("--ttft-limit", "200"),
-        ("--tpot-limit", "12"),
-        ("--ttft-sla-ms", "200"),
-        ("--itl-sla-ms", "12"),
-    ],
-)
-def test_text_generate_with_conflicting_or_removed_strategy_options_rejects_flags(flags):
-    argv = ["inference", "text-generate", MODEL, "--query-length", "1", "--strategy", "tp=1", *flags]
-    result = run_cli_main(main, argv)
-    check_output("CLI usage error", result.returncode, 2)
-    expected = flags[2] if flags[0] == "--device" else flags[0]
-    assert expected in result.stderr, f"expected {expected} in error, got {result.stderr!r}"
 
 
 def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_path):

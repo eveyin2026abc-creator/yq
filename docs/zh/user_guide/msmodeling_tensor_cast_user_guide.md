@@ -83,11 +83,8 @@ MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影�
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
-  --decode --device TEST_DEVICE --dump-op-bound-results \
-  --html-file decode.html
+  --decode --device TEST_DEVICE --dump-op-bound-results --html-file decode.html
 ```
-
-打开 `decode.html`，按以下顺序查看结果。
 
 1. **吞吐与时延**。首图对比单用户速度和单卡吞吐。取消“只看最优点”可显示全部有效点。显存不足（OOM）或缺少时延的点不参与比较。
 2. **整网时延**。横轴为批次大小，纵轴为调度后的设备执行时间（ms）。点击圆点查看瓶颈和剩余显存，红色区域表示显存不足。
@@ -95,13 +92,12 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
 
 ##### 对比指定的并行策略
 
-用英文分号分隔策略，逗号分隔同一策略的参数。请用引号包住整组策略，如 `--strategy "tp=1;tp=2,ep=2"`。也可以重复传入 `--strategy`，两种写法可混用。空策略、重名或非法并行配置会报错。全局批次不能被 DP 整除时，仅标记该采样点。策略中的 DCP 表示解码上下文并行，默认值 1 表示关闭。DCP 复用 TP 设备，其值必须能整除 TP。
+用英文分号分隔策略，逗号分隔同一策略的参数。请用引号包住整组策略，如 `--strategy "tp=1;tp=2,ep=2"`。也可以重复传入 `--strategy`，两种写法可混用。空策略、重名或非法并行配置会在仿真前报错。总卡数为 TP × PP × DP，EP 必须整除每个流水级的卡数（总卡数 ÷ PP）。例如 TP4、PP4、DP1 可用 EP4，不能用 EP16。全局批次不能被 DP 整除时，仅标记该采样点。策略中的 DCP 表示解码上下文并行，默认值 1 表示关闭。DCP 复用 TP 设备，其值必须能整除 TP。
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --num-queries 1 2 4 8 --query-length 1024 \
-  --strategy "tp=1;tp=2" --device TEST_DEVICE \
-  --html-file strategies.html
+  --strategy "tp=1;tp=2" --device TEST_DEVICE --html-file strategies.html
 ```
 
 每次选择一种设备型号和一个阶段。上例默认跑 Prefill，展示首 Token 时延（TTFT）。显式传 `--prefill` 效果相同。改为 `--decode --query-length 1 --context-length 1024` 可查看生成间隔（ITL），请另存为 `decode-strategies.html`。

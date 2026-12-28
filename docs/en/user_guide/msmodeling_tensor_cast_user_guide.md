@@ -83,11 +83,8 @@ Run the examples from the repository root. Choose any output path ending in `.ht
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
-  --decode --device TEST_DEVICE --dump-op-bound-results \
-  --html-file decode.html
+  --decode --device TEST_DEVICE --dump-op-bound-results --html-file decode.html
 ```
-
-Open `decode.html` to inspect the results.
 
 1. **Throughput and latency**. The first chart compares per-user speed and per-device throughput. Clear the optimal-point filter to show all valid points. It excludes out-of-memory (OOM) samples and samples without latency.
 2. **Network latency**. The horizontal axis shows batch size and the vertical axis shows scheduled device execution time in milliseconds. Select a point to inspect the bottleneck and available memory. Red shading indicates OOM.
@@ -95,13 +92,12 @@ Open `decode.html` to inspect the results.
 
 ##### Compare fixed parallel strategies
 
-Quote the list, using semicolons between strategies and commas between fields, as in `--strategy "tp=1;tp=2,ep=2"`. You can also repeat `--strategy` or mix both forms. Empty entries, duplicate names and invalid parallel sizes fail validation. A global batch not divisible by DP affects only that point. Decode context parallelism (DCP) reuses TP devices. Its size must divide the TP size. The default of 1 disables DCP.
+Quote the list, using semicolons between strategies and commas between fields, as in `--strategy "tp=1;tp=2,ep=2"`. You can also repeat `--strategy` or mix both forms. Empty entries, duplicate names and invalid parallel sizes fail before simulation. The device count is TP × PP × DP. EP must divide the number of devices per pipeline stage (device count ÷ PP). For example, TP4, PP4 and DP1 allow EP4 but exclude EP16. A global batch not divisible by DP affects only that point. Decode context parallelism (DCP) reuses TP devices. Its size must divide the TP size. The default of 1 disables DCP.
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --num-queries 1 2 4 8 --query-length 1024 \
-  --strategy "tp=1;tp=2" --device TEST_DEVICE \
-  --html-file strategies.html
+  --strategy "tp=1;tp=2" --device TEST_DEVICE --html-file strategies.html
 ```
 
 Choose one device profile and one phase. The example defaults to Prefill (TTFT), equivalent to specifying `--prefill`. For ITL, replace the length option with `--decode --query-length 1 --context-length 1024` and save to `decode-strategies.html`.

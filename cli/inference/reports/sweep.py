@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 from cli.inference.reports.latency import BoundShare, LatencyReport, SweepPoint, aggregate_operators
+from tensor_cast.model_config import ParallelConfig
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +49,14 @@ class StrategySpec:
             raise ValueError("strategy name must not be empty")
         if any(value < 1 for value in values):
             raise ValueError("strategy sizes must be positive integers")
-        expected_devices = self.tp_size * self.pp_size * self.dp_size
-        if self.num_devices != expected_devices:
-            raise ValueError(f"num_devices must equal TP*PP*DP ({expected_devices}), got {self.num_devices}")
-        if self.num_devices % self.ep_size != 0:
-            raise ValueError("ep_size must divide num_devices")
-        if self.tp_size % self.dcp_size != 0:
-            raise ValueError("dcp_size must divide tp_size")
+        ParallelConfig(
+            world_size=self.num_devices,
+            tensor_parallel_size=self.tp_size,
+            data_parallel_size=self.dp_size,
+            pipeline_parallel_size=self.pp_size,
+            expert_parallel_size=self.ep_size,
+            decode_context_parallel_size=self.dcp_size,
+        )
         if self.num_mtp_tokens < 0:
             raise ValueError("num_mtp_tokens must be non-negative")
         if self.acceptance_length is not None and self.acceptance_length < 0:
