@@ -577,14 +577,24 @@ def test_preview_reports_bound_port_and_closes_on_interrupt(monkeypatch, tmp_pat
 
     server = Mock(server_address=("0.0.0.0", 8123))
     server.serve_forever.side_effect = KeyboardInterrupt
-    factory = Mock(return_value=server)
+    (tmp_path / "report.html").write_text("report", encoding="utf-8")
+    (tmp_path / "private.txt").write_text("private", encoding="utf-8")
+
+    def factory(root, host, port):
+        from pathlib import Path
+
+        assert list(Path(root).iterdir()) == [Path(root) / "report.html"]
+        assert (Path(root) / "report.html").read_text(encoding="utf-8") == "report"
+        assert (host, port) == ("0.0.0.0", 0)
+        return server
+
     monkeypatch.setattr(text_generate, "_html_server", factory)
     text_generate._serve_html_directory(tmp_path, "0.0.0.0", 0, "report.html")
-    factory.assert_called_once_with(tmp_path, "0.0.0.0", 0)
     server.serve_forever.assert_called_once_with()
     server.server_close.assert_called_once_with()
     output = capsys.readouterr().out
     assert "http://localhost:8123/report.html" in output
+    assert "other hosts" in output
     assert "Stopped HTML server" in output
 
 

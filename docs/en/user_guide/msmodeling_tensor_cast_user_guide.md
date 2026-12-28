@@ -82,6 +82,8 @@ msmodeling inference text-generate Qwen/Qwen3-32B \
 
 Open `decode.html` offline to inspect network and operator latencies. The underlying data is in `decode.json`. For a single batch, `--html-file` is optional. To compare fixed parallel strategies, repeat `--strategy` as shown in the [multi-device example](msmodeling_throughput_optimizer_user_guide.md).
 
+The `--html-port` preview serves only a copy of the current HTML report. It listens on localhost by default. Use other bind addresses only on trusted networks.
+
 The first plot in the network report compares per-user speed and estimated per-device throughput. Select a batch or strategy on the right. Clear the optimal-point filter to see all valid samples. The frontier excludes out-of-memory and missing results while retaining them in the original report.
 
 - For Decode, divide 1,000 by ITL in milliseconds for tokens per second per user, then multiply by the global batch and divide by device count. Strategy ITL already includes MTP acceptance. Multi-token network reports without an accepted-token estimate display steps instead.

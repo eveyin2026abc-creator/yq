@@ -93,6 +93,10 @@ class TestExpandCases:
 
         return dict(_MULTI_CASE_FIELDS_WITH_PARSERS)
 
+    def test_batch_text_expands_to_integer_cases(self):
+        cases = expand_cases({"num-queries": "1,4,8"}, self._text_fields())
+        assert [case["num-queries"] for case in cases] == [1, 4, 8]
+
     def test_single_case_no_multi_fields(self):
         cases = expand_cases({"model-id": "m"}, self._text_fields())
         assert len(cases) == 1

@@ -150,17 +150,25 @@ def _html_server(directory, host: str, port: int):
 
 
 def _serve_html_directory(directory, host: str, port: int, filename: str) -> None:
-    """Serve ``directory`` until interrupted. The report URL uses ``filename``."""
-    httpd = _html_server(directory, host, port)
-    _bound_host, bound_port = httpd.server_address[:2]
-    shown_host = host if host != "0.0.0.0" else "localhost"
-    print(f"Serving {directory} at http://{shown_host}:{bound_port}/{filename}")
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("Stopped HTML server")
-    finally:
-        httpd.server_close()
+    """Preview a snapshot of the HTML without exposing sibling files."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from urllib.parse import quote
+
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        print("Warning: other hosts may be able to read this report.")
+    with TemporaryDirectory() as root:
+        (Path(root) / filename).write_bytes((Path(directory) / filename).read_bytes())
+        httpd = _html_server(root, host, port)
+        bound_port = httpd.server_address[1]
+        shown_host = host if host != "0.0.0.0" else "localhost"
+        try:
+            print(f"Serving {filename} at http://{shown_host}:{bound_port}/{quote(filename)}")
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("Stopped HTML server")
+        finally:
+            httpd.server_close()
 
 
 def _export_empirical_metrics(model_runner, path: str | None) -> None:

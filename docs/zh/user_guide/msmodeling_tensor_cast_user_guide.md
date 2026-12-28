@@ -82,6 +82,8 @@ msmodeling inference text-generate Qwen/Qwen3-32B \
 
 运行后可离线打开 `decode.html` 查看整网时延和算子明细，`decode.json` 保存对应数据。单个批次可以省略 `--html-file`。如需对比多种并行策略，可在同一命令中重复指定 `--strategy`，详见[多设备对比示例](msmodeling_throughput_optimizer_user_guide.md)。
 
+使用 `--html-port` 预览时，服务仅提供当前 HTML 的副本。默认监听本机，请仅在可信网络中使用其他监听地址。
+
 整网时延报告的首图展示单用户速度与单卡吞吐。用右侧列表查看 Batch 读数或单独查看一条策略。默认按每条曲线筛选最优点，去掉“只看最优点”的勾选即可查看全部有效点。显存不足或缺少时延的点不参与比较，原时延图及明细仍保留。
 
 - Decode 按 1,000 除以 ITL（毫秒）计算单用户生成速度，再乘全局 Batch 并除以卡数，得到等效单卡输出吞吐。多策略 ITL 已计入 MTP 的平均产出。多 Token 的整网报告若缺少平均产出，只展示执行步数。

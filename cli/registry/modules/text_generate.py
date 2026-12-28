@@ -51,7 +51,7 @@ def separate_batch_model(argv: list[str]) -> list[str]:
 
 NUM_QUERIES = Param(
     name="num-queries",
-    data_type="integer[]",
+    data_type="integer",
     nargs="+",
     required=True,
     min=1,
@@ -231,7 +231,7 @@ HTML_BIND = Param(
     default="127.0.0.1",
     group="Debug",
     cli_metavar="<ADDR>",
-    cli_help="Listen address for --html-port. [default: 127.0.0.1]",
+    cli_help="Listen address for --html-port. Use loopback for private reports. [default: 127.0.0.1]",
 )
 
 NUM_HIDDEN_LAYERS_OVERRIDE = Param(
