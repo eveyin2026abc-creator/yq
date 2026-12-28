@@ -74,6 +74,12 @@ def test_arg_parse_with_model_before_or_after_batches_preserves_model_and_batch_
 @pytest.mark.parametrize(
     "options, message",
     [
+        (("--strategy", "tp=1;;tp=2"), "empty strategy"),
+        (("--strategy", "tp=2; "), "empty strategy"),
+        (("--strategy", "tp=1", "--strategy", "tp=2;tp=1"), "unique"),
+        (("--strategy", "tp=1;tp=0"), "positive"),
+        (("--strategy", "tp=1;bad=1"), "unknown strategy fields"),
+        (("--strategy", "tp=1;tp=2,ep=3"), "ep_size"),
         (("--num-queries", "1", "abc"), "--num-queries"),
         (("--num-queries", "0"), "--num-queries"),
         (("--num-queries", "-2"), "--num-queries"),
@@ -112,6 +118,11 @@ def test_arg_parse_with_single_batch_keeps_scalar_and_disables_export_by_default
     ("options", "expected"),
     [
         (("--strategy", "A:tp=1", "--strategy", "B:tp=2,devices=2"), [("A", 1, 0, None), ("B", 2, 0, None)]),
+        (("--strategy", "A:tp=1; B:tp=2,ep=2"), [("A", 1, 0, None), ("B", 2, 0, None)]),
+        (
+            ("--strategy", "tp=1;tp=2", "--strategy", "tp=4"),
+            [("TP1", 1, 0, None), ("TP2", 2, 0, None), ("TP4", 4, 0, None)],
+        ),
         (("--strategy", "tp-size=4,ep-size=2"), [("TP4-EP2", 4, 0, None)]),
         (("--strategy", "tp=4,mtp=2,accept=1.8"), [("TP4-MTP2", 4, 2, 1.8)]),
     ],
@@ -200,25 +211,10 @@ def test_wheel_outside_source_tree_generates_decode_report(tmp_path, monkeypatch
     with zipfile.ZipFile(wheel) as archive:
         archive.extractall(installed)
     check = "import sys; sys.path.insert(0, sys.argv.pop(1)); from cli.main import main; sys.exit(main())"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            check,
-            str(installed),
-            "inference",
-            "text-generate",
-            str(Path(MODEL).resolve()),
-            *"--device TEST_DEVICE --num-hidden-layers-override 1 --num-queries 1".split(),
-            *"--query-length 1 --context-length 32 --decode --html-file decode.html".split(),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    cmd = [sys.executable, "-I", "-c", check, str(installed), "inference", "text-generate", str(Path(MODEL).resolve())]
+    cmd.extend("--device TEST_DEVICE --num-hidden-layers-override 1 --num-queries 1".split())
+    cmd.extend("--query-length 1 --context-length 32 --decode --html-file decode.html".split())
+    result = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, f"expected exit 0, got {result.returncode}: {result.stderr}"
     html = (tmp_path / "decode.html").read_text(encoding="utf-8")
     assert "整网执行时延" in html, f"expected 整网执行时延 in wheel output, got {html[:160]!r}"

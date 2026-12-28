@@ -508,7 +508,7 @@ SPEC = ModuleSpec(
         "--dump-op-bound-results --html-file latency-trend.html\n"
         "# Compare fixed strategies (default Prefill; use --decode for ITL)\n"
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --query-length 1024 "
-        "--strategy tp=1 --strategy tp=2 --html-file strategies.html"
+        '--strategy "tp=1;tp=2" --html-file strategies.html'
     ),
     cli_output_help=(
         "Metrics table on stdout. Optional chrome trace via --chrome-trace-file. "
@@ -649,7 +649,7 @@ STRATEGY_SPEC = ModuleSpec(
             cli_action="append",
             default=[],
             cli_metavar="[NAME:]tp-size=N,pp-size=N,dp-size=N,ep-size=N,dcp-size=N",
-            cli_help="Repeat to compare fixed strategies, e.g. tp=4,ep=2,mtp=2,accept=1.8. "
+            cli_help='Quote semicolon-separated strategies, e.g. "tp=1;tp=2,ep=2", or repeat --strategy. '
             "Name and device count are inferred when omitted. No search is performed.",
         ),
         PREFILL,

@@ -95,12 +95,12 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
 
 ##### 对比指定的并行策略
 
-每个 `--strategy` 指定一个方案。下例在相同全局批次下比较 TP1 和 TP2。策略中的 DCP 表示解码上下文并行，默认值 1 表示关闭。DCP 复用 TP 设备，其值必须能整除 TP。
+用英文分号分隔策略，逗号分隔同一策略的参数。请用引号包住整组策略，如 `--strategy "tp=1;tp=2,ep=2"`。也可以重复传入 `--strategy`，两种写法可混用。空策略、重名或非法并行配置会报错。全局批次不能被 DP 整除时，仅标记该采样点。策略中的 DCP 表示解码上下文并行，默认值 1 表示关闭。DCP 复用 TP 设备，其值必须能整除 TP。
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --num-queries 1 2 4 8 --query-length 1024 \
-  --strategy tp=1 --strategy tp=2 --device TEST_DEVICE \
+  --strategy "tp=1;tp=2" --device TEST_DEVICE \
   --html-file strategies.html
 ```
 

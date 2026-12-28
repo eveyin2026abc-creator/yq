@@ -73,11 +73,13 @@ def _parse_strategy(text: str) -> StrategySpec:
             raise argparse.ArgumentTypeError(f"invalid strategy field {item!r}")
         key, value = item.split("=", 1)
         values[key.strip()] = value.strip()
+    if not values:
+        raise argparse.ArgumentTypeError("empty strategy in --strategy")
     return _strategy_from_mapping(values, default_name=name.strip())
 
 
 def strategies_from_args(args: argparse.Namespace) -> list[StrategySpec]:
-    strategies = [_parse_strategy(text) for text in args.strategy]
+    strategies = [_parse_strategy(item.strip()) for text in args.strategy for item in text.split(";")]
     if not strategies:
         raise argparse.ArgumentTypeError("at least one strategy is required")
     names = [item.name for item in strategies]
