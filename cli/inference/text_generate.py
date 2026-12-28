@@ -292,17 +292,16 @@ def main():
     (cli/registry/modules/text_generate.py) via build_argparser(); this
     module only holds the post-parse business logic.
     """
-    # Reuse the established text-generate entry for fixed-strategy comparison.
-    # The normal parser and execution path remain untouched unless a strategy
-    # option is explicitly present.
     raw_argv = sys.argv[1:]
     if argv_has_option(raw_argv, "--strategy"):
         from cli.inference.reports.comparison import run_strategy_report
-        from serving_cast.service.device_comparison import format_command
 
         parser = build_argparser(STRATEGY_SPEC)
+        parser.allow_abbrev = False
+        if sum(arg.split("=", 1)[0] == "--device" for arg in raw_argv) > 1:
+            parser.error("Pass --device once; use throughput-optimizer for multiple devices")
         args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
-        command = format_command(["msmodeling", "inference", "text-generate", *raw_argv])
+        command = format_text_generate_command(raw_argv)
         return run_strategy_report(args, command, parser, html_only=True)
 
     args = arg_parse()

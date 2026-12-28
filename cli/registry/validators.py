@@ -1107,32 +1107,16 @@ def validate_pp_layer_partitions(params: dict[str, Any], provided: set[str] | No
     return None
 
 
-def parse_latency_batches(raw: str) -> list[int]:
-    """Parse the original comma-separated --batch-sizes option."""
-    if not isinstance(raw, str):
-        raise ValueError("batch sizes must be a comma-separated string")
-    try:
-        sizes = [int(part) for part in raw.split(",") if part.strip()]
-    except ValueError as exc:
-        raise ValueError(f"invalid batch size in {raw!r}") from exc
-    if not sizes:
-        raise ValueError("at least one batch size is required")
-    if any(size <= 0 for size in sizes):
-        raise ValueError("batch sizes must be positive")
-    return sizes
-
-
 def strategy_report(params: dict[str, Any]) -> str | None:
-    """Validate the legacy batch option and cross-field constraints of fixed-strategy reports."""
+    """Validate phase-specific lengths for the fixed-strategy sweep."""
     if not params.get("strategy"):
         return "Expected --strategy"
     if params.get("prefill") and params.get("decode"):
         return "--prefill and --decode are mutually exclusive"
-    if params.get("num-queries") is None:
-        try:
-            params["num-queries"] = parse_latency_batches(params.get("batch-sizes", ""))
-        except ValueError as exc:
-            return str(exc)
+    if params.get("decode") and params.get("query-length") not in (None, 1):
+        return "Use --context-length for --decode; --query-length must be 1 if specified"
+    if not params.get("decode") and params.get("context-length") is not None:
+        return "Use --query-length for Prefill or both phases; --context-length requires --decode"
     return html_output_path(params.get("html-file"))
 
 

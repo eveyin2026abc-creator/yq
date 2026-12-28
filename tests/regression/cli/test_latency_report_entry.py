@@ -41,19 +41,10 @@ def check_output(field, actual, expected):
 
 
 def run_report(path, *options):
-    argv = [
-        "inference",
-        "text-generate",
-        MODEL,
-        "--num-hidden-layers-override",
-        "1",
-        "--html-file",
-        str(path),
-        *options,
-    ]
+    argv = ["inference", "text-generate", MODEL, "--html-file", str(path), "--num-hidden-layers-override", "1"]
     sibling = path.with_suffix(".json")
     before = sibling.read_bytes() if sibling.exists() else None
-    result = run_cli_main(main, argv, prog="msmodeling")
+    result = run_cli_main(main, [*argv, *options], prog="msmodeling")
     assert result.returncode == 0, f"expected CLI exit 0, got {result.returncode}: {result.stderr}"
     assert f"msmodeling inference text-generate {MODEL}" not in result.stdout, (
         f"expected no command echo, got {result.stdout[:240]!r}"
@@ -114,11 +105,7 @@ def test_text_generate_with_batch_sweep_exports_phase_lengths_and_batches(tmp_pa
 
 def test_arg_parse_with_single_batch_keeps_scalar_and_disables_export_by_default():
     args = text_generate.arg_parse([MODEL, "--num-queries", "4", "--query-length", "8"])
-    check_output(
-        "single batch defaults",
-        (args.num_queries, args.num_query_sweep, args.html_file),
-        (4, [4], None),
-    )
+    check_output("single batch defaults", (args.num_queries, args.num_query_sweep, args.html_file), (4, [4], None))
 
 
 @pytest.mark.parametrize(
@@ -138,14 +125,15 @@ def test_strategies_from_args_with_named_or_implicit_strategy_returns_only_reque
 
 @pytest.mark.parametrize(
     "flags, expected",
-    [((), ["ttft", "itl"]), (("--prefill",), ["ttft"]), (("--decode",), ["itl"])],
+    [
+        (("--query-length", "16"), ["ttft", "itl"]),
+        (("--prefill", "--query-length", "16"), ["ttft"]),
+        (("--decode", "--context-length", "16"), ["itl"]),
+    ],
 )
 def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(tmp_path, flags, expected):
-    payload = run_report(
-        tmp_path / "strategy.html",
-        *"--strategy tp=1 --num-queries 1 2 --input-length 16".split(),
-        *flags,
-    )
+    payload = run_report(tmp_path / "strategy.html", "--strategy", "tp=1", "--num-queries", "1", "2", *flags)
+    check_output("prompt length", payload["input_length"], 16)
     check_output("reported phases", payload["metrics"], expected)
     for point in payload["points"]:
         actual = [key for key in ("ttft", "itl") if point[key + "_ms"] is not None]
@@ -160,6 +148,16 @@ def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(t
     [
         ("--prefill", "--decode"),
         ("--metrics", "itl"),
+        ("--device", "TEST_DEVICE", "--device", "ATLAS_950_486T_96G"),
+        ("--devices", "TEST_DEVICE"),
+        ("--input-length", "16"),
+        ("--batch-sizes", "1,2"),
+        ("--num-queries", "0"),
+        ("--output", "x.html"),
+        ("--quantize-linear", "FP8"),
+        ("--num-hidden-layers", "2"),
+        ("--context-length", "16", "--prefill"),
+        ("--query-length", "16", "--decode"),
         ("--strategy-file", "a.yaml"),
         ("--ttft-limit", "200"),
         ("--tpot-limit", "12"),
@@ -173,26 +171,17 @@ def test_text_generate_with_conflicting_or_removed_strategy_options_rejects_flag
     assert flags[0] in result.stderr, f"expected {flags[0]} in error, got {result.stderr!r}"
 
 
-def test_text_generate_with_duplicate_devices_exports_each_device_once_in_order(tmp_path):
-    path = tmp_path / "multi.html"
-    payload = run_report(
-        path,
-        *"--devices TEST_DEVICE ATLAS_950_486T_96G --device TEST_DEVICE".split(),
-        *"--input-length 16 --strategy tp=1 --num-queries 2".split(),
-    )
-    expected = ["TEST_DEVICE", "ATLAS_950_486T_96G"]
-    check_output("device order", payload["devices"], expected)
+def test_text_generate_with_two_device_names_rejects_second_profile():
+    argv = ["inference", "text-generate", MODEL, "--strategy", "tp=1", "--device", "TEST_DEVICE", "ATLAS_950_486T_96G"]
+    result = run_cli_main(main, argv)
+    check_output("multiple devices", result.returncode, 2)
+    assert "ATLAS_950_486T_96G" in result.stderr, f"expected rejected second device, got {result.stderr!r}"
 
 
 def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_path):
     from openpyxl import load_workbook
 
-    run_report(
-        tmp_path / "report.html",
-        *PREFILL_BATCHES,
-        "--export-op-efficiency",
-        str(tmp_path / "ops.xlsx"),
-    )
+    run_report(tmp_path / "report.html", *PREFILL_BATCHES, "--export-op-efficiency", str(tmp_path / "ops.xlsx"))
     check_output("workbooks", sorted(p.name for p in tmp_path.glob("*.xlsx")), ["ops.batch1.xlsx", "ops.batch2.xlsx"])
     for batch in (1, 2):
         workbook = load_workbook(tmp_path / f"ops.batch{batch}.xlsx", read_only=True)
@@ -207,12 +196,7 @@ def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_p
 
 
 def test_text_generate_with_sweep_exports_one_trace_per_batch(tmp_path):
-    run_report(
-        tmp_path / "report.html",
-        *PREFILL_BATCHES,
-        "--chrome-trace-file",
-        str(tmp_path / "trace.json"),
-    )
+    run_report(tmp_path / "report.html", *PREFILL_BATCHES, "--chrome-trace-file", str(tmp_path / "trace.json"))
     check_output(
         "traces", sorted(p.name for p in tmp_path.glob("trace*.json")), ["trace.batch1.json", "trace.batch2.json"]
     )
@@ -225,12 +209,7 @@ def test_wheel_outside_source_tree_generates_decode_report(tmp_path, monkeypatch
     installed = tmp_path / "installed"
     with zipfile.ZipFile(wheel) as archive:
         archive.extractall(installed)
-    check = """
-import sys
-sys.path.insert(0, sys.argv.pop(1))
-from cli.main import main
-sys.exit(main())
-"""
+    check = "import sys; sys.path.insert(0, sys.argv.pop(1)); from cli.main import main; sys.exit(main())"
     result = subprocess.run(
         [
             sys.executable,

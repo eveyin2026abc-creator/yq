@@ -307,14 +307,11 @@ def test_global_batches_mtp_and_report_units(monkeypatch):
 
 
 def test_batch_and_strategy_validation():
-    params = {"strategy": ["tp=1"], "batch-sizes": "1,4", "html-file": "out.html"}
+    params = {"strategy": ["tp=1"], "num-queries": [1, 4], "html-file": "out.html"}
     assert validators.strategy_report(params) is None
-    assert params["num-queries"] == [1, 4]
     assert validators.text_generate_batch_report(params) is None
     assert ".html" in validators.html_output_path("out.json")
     assert "--html-file" in validators.text_generate_batch_report({"num-queries": [1, 2]})
-    for invalid in ("", "2,0", "invalid", None, 1, [2]):
-        assert validators.strategy_report({"strategy": ["tp=1"], "batch-sizes": invalid})
     with pytest.raises(ValueError, match="num_devices"):
         StrategySpec("wrong", dp_size=2)
 

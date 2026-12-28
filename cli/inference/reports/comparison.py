@@ -22,10 +22,7 @@ import argparse
 import logging
 
 from cli.inference.reports.output import emit_report
-from cli.inference.reports.strategy import comparison_payload
 from cli.inference.reports.sweep import StrategySpec, run_strategy_comparison
-from cli.utils import check_device_targets
-from serving_cast.service.device_comparison import write_comparison
 
 
 def _strategy_from_mapping(values: dict, *, default_name: str | None = None) -> StrategySpec:
@@ -96,7 +93,7 @@ def run_strategy_report(
     *,
     html_only: bool = False,
 ) -> int:
-    """Compare fixed strategies with the existing single- and multi-device reports."""
+    """Compare fixed strategies on one device profile."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         strategies = strategies_from_args(args)
@@ -106,25 +103,17 @@ def run_strategy_report(
 
 
 def _export(args, command, parser, strategies, html_only):
-    devices = list(dict.fromkeys(args.device or ["TEST_DEVICE"]))
-    options = dict(
+    report = run_strategy_comparison(
+        device=args.device,
         model_id=args.model_id,
         batch_sizes=args.num_queries,
-        input_length=args.input_length,
+        input_length=(args.context_length if args.decode else args.query_length) or 4096,
         strategies=strategies,
-        quantize_linear=args.quantize_linear,
+        quantize_linear=args.quantize_linear.value,
         performance_model=args.performance_model,
         num_hidden_layers=args.num_hidden_layers,
         command=command,
         metrics=["ttft"] if args.prefill else ["itl"] if args.decode else ["ttft", "itl"],
     )
-    if len(devices) > 1:
-        targets = argparse.Namespace(device=devices, num_devices=max(s.num_devices for s in strategies))
-        if check_device_targets(targets, logging.getLogger(__name__)) is None:
-            parser.error("Invalid device selection for the requested strategies")
-        reports = [run_strategy_comparison(device=device, **options) for device in devices]
-        write_comparison(args.output, comparison_payload(reports), html_only=html_only)
-        return 0
-    report = run_strategy_comparison(device=devices[0], **options)
     emit_report(report, args.output, parser, html_only=html_only)
     return 0

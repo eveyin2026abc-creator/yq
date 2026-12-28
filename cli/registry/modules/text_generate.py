@@ -20,8 +20,6 @@ Defines all text_generate CLI parameters including shared params (from shared.py
 and module-specific params.
 """
 
-import argparse
-
 from cli.registry import shared as S
 from cli.registry import validators as V
 from cli.registry.datatypes import ModuleSpec, Param, ValidatorRef
@@ -509,7 +507,7 @@ SPEC = ModuleSpec(
         "--query-length 1 --context-length 4096 --decode --device TEST_DEVICE "
         "--dump-op-bound-results --html-file latency-trend.html\n"
         "# Compare fixed strategies (both phases by default; choose --prefill or --decode for one)\n"
-        "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --input-length 1024 "
+        "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --query-length 1024 "
         "--strategy tp=1 --strategy tp=2 --html-file strategies.html"
     ),
     cli_output_help=(
@@ -643,22 +641,10 @@ STRATEGY_SPEC = ModuleSpec(
     log_options=False,
     fields=[
         S.MODEL_ID,
-        NUM_QUERIES.override(required=False, cli_help="Global batch sizes to scan, e.g. --num-queries 1 2 4 8."),
-        Param(name="batch-sizes", data_type="string", default="1,2,4,8,16,32,64", cli_help=argparse.SUPPRESS),
-        Param(
-            name="device",
-            data_type="string[]",
-            nargs="+",
-            cli_action="extend",
-            cli_extra_flags=("devices",),
-            cli_help="Hardware profiles to compare with --strategy. Default: TEST_DEVICE.",
-        ),
-        Param(
-            name="input-length",
-            data_type="integer",
-            default=4096,
-            cli_help="Prompt length used for TTFT and ITL in multi-strategy mode.",
-        ),
+        NUM_QUERIES.override(required=False, default=(1, 2, 4, 8, 16, 32, 64), cli_help="Global batch sizes."),
+        S.DEVICE,
+        QUERY_LENGTH.override(required=False, cli_help="Prompt tokens for Prefill or both phases (default 4096)."),
+        CONTEXT_LENGTH.override(default=None, min=1, cli_help="Decode-only context tokens (default 4096)."),
         Param(
             name="strategy",
             data_type="string",
@@ -670,21 +656,10 @@ STRATEGY_SPEC = ModuleSpec(
         ),
         PREFILL.override(cli_help="Only compare TTFT. Omit both phase flags to compare TTFT and ITL."),
         DECODE.override(cli_help="Only compare ITL. Mutually exclusive with --prefill."),
-        Param(
-            name="quantize-linear-action",
-            data_type="string",
-            default="DISABLED",
-            cli_extra_flags=("quantize-linear",),
-            cli_dest="quantize_linear",
-        ),
+        S.QUANTIZE_LINEAR_ACTION.override(default=S.QuantizeLinearAction.DISABLED, cli_dest="quantize_linear"),
         Param(name="performance-model", data_type="string", default="analytic", choices=["analytic"]),
-        NUM_HIDDEN_LAYERS_OVERRIDE.override(cli_extra_flags=("num-hidden-layers",), cli_dest="num_hidden_layers"),
-        HTML_FILE.override(
-            default="latency-trend.html",
-            cli_extra_flags=("output",),
-            cli_dest="output",
-            cli_help="Standalone HTML output path.",
-        ),
+        NUM_HIDDEN_LAYERS_OVERRIDE.override(cli_dest="num_hidden_layers"),
+        HTML_FILE.override(default="latency-trend.html", cli_dest="output", cli_help="Standalone HTML output path."),
     ],
     validators=[ValidatorRef(name="strategyReport", fn=V.strategy_report)],
 )

@@ -293,20 +293,12 @@ def test_strategy_export_with_two_inline_strategies(monkeypatch, tmp_path):
 
     from cli.inference.reports import comparison
 
+    from cli.registry.argparse_adapter import build_argparser, parse_module_args
+    from cli.registry.modules.text_generate import STRATEGY_SPEC
+
     output = tmp_path / "nested" / "report.html"
-    args = argparse.Namespace(
-        strategy=["tp=1", "tp=2,ep=2"],
-        device=["TEST_DEVICE"],
-        model_id="model",
-        num_queries=[1],
-        input_length=128,
-        quantize_linear="DISABLED",
-        performance_model="analytic",
-        num_hidden_layers=1,
-        prefill=False,
-        decode=False,
-        output=str(output),
-    )
+    argv = ["model", "--strategy", "tp=1", "--strategy", "tp=2,ep=2", "--html-file", str(output)]
+    args = parse_module_args(STRATEGY_SPEC, build_argparser(STRATEGY_SPEC), argv)
 
     def collect(**options):
         options.pop("num_hidden_layers")
@@ -322,11 +314,6 @@ def test_strategy_export_with_two_inline_strategies(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as error:
         comparison.run_strategy_report(args, "example", argparse.ArgumentParser())
     assert error.value.code == 2
-    args.output = str(output)
-    args.device = ["A", "B"]
-    monkeypatch.setattr(comparison, "check_device_targets", lambda targets, logger: targets.device)
-    assert comparison.run_strategy_report(args, "example", argparse.ArgumentParser()) == 0
-    assert json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))["devices"] == args.device
 
 
 def test_no_per_rank_batch_omits_command():
