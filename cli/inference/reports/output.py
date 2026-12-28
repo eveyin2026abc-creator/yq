@@ -14,22 +14,17 @@
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
 
-"""Write text-generate reports and log their output paths."""
+"""Write the HTML, JSON and terminal summary for a text-generate report."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import logging
 from pathlib import Path
 
-from cli.inference.reports.latency import LatencyReport, render_html
 from cli.inference.reports.strategy import render_strategy_html, strategy_payload
 from cli.inference.reports.sweep import StrategyLatencyReport
 from cli.registry.validators import html_output_path
-
-
-logger = logging.getLogger(__name__)
 
 
 def _validated_html_path(output: str) -> Path:
@@ -41,32 +36,20 @@ def _validated_html_path(output: str) -> Path:
     return path
 
 
-def write_strategy_report(
-    report: StrategyLatencyReport, output: str, *, html_only: bool = False
-) -> tuple[Path, Path | None]:
+def write_strategy_report(report: StrategyLatencyReport, output: str) -> tuple[Path, Path]:
     html_path = _validated_html_path(output)
     html_path.write_text(render_strategy_html(report, download_name=html_path.name), encoding="utf-8")
-    if html_only:
-        return html_path, None
     json_path = html_path.with_suffix(".json")
     json_path.write_text(json.dumps(strategy_payload(report), indent=2, ensure_ascii=False), encoding="utf-8")
     return html_path, json_path
 
 
-def emit_report(
-    report: LatencyReport | StrategyLatencyReport, output: str, parser: argparse.ArgumentParser, *, html_only=False
-) -> Path:
-    """Write the requested report and log its output paths."""
+def emit_report(report: StrategyLatencyReport, output: str, parser: argparse.ArgumentParser) -> Path:
+    """Write both artifacts and print their paths once."""
     try:
-        if isinstance(report, StrategyLatencyReport):
-            html_path, json_path = write_strategy_report(report, output, html_only=html_only)
-        else:
-            html_path = _validated_html_path(output)
-            html_path.write_text(render_html(report), encoding="utf-8")
-            json_path = None
+        html_path, json_path = write_strategy_report(report, output)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    logger.info("Wrote %s", html_path)
-    if json_path is not None:
-        logger.info("Wrote %s", json_path)
+    print(f"Wrote {html_path}")
+    print(f"Wrote {json_path}")
     return html_path

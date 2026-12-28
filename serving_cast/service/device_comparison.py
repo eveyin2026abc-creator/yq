@@ -17,12 +17,8 @@
 """Write a self-contained chart and its source data."""
 
 import json
-import logging
 import shlex
 from pathlib import Path
-
-
-logger = logging.getLogger(__name__)
 
 
 def format_command(arguments: list[str]) -> str:
@@ -51,7 +47,7 @@ def render_comparison(payload: dict) -> str:
     return template.replace("__REPORT__", data)
 
 
-def write_comparison(output: str, payload: dict, *, html_only: bool = False) -> None:
+def write_comparison(output: str, payload: dict) -> None:
     path = Path(output)
     if path.suffix.lower() != ".html":
         raise ValueError("Expected .html output")
@@ -59,10 +55,7 @@ def write_comparison(output: str, payload: dict, *, html_only: bool = False) -> 
         payload = dict(payload, command=format_command(payload["command"]))
     path.parent.mkdir(parents=True, exist_ok=True)
     html = render_comparison(payload)
-    if not html_only:
-        data = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
-        json_path = path.with_suffix(".json")
-        json_path.write_text(data, encoding="utf-8")
-        logger.info("Wrote %s", json_path)
+    data = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+    path.with_suffix(".json").write_text(data, encoding="utf-8")
     path.write_text(html, encoding="utf-8")
-    logger.info("Wrote %s", path)
+    print(f"Wrote {path} and {path.with_suffix('.json')}")

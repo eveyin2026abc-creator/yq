@@ -38,7 +38,7 @@ from tensor_cast import device_profiles  # noqa: F401  (registers device profile
 from tensor_cast.core.compilation_config import apply_compilation_config
 
 from ..utils import (
-    announce_auto_html,
+    write_html,
     auto_html_path,
     check_device_targets,
     configure_logging,
@@ -462,7 +462,7 @@ def main():
     )
     render_cross_hardware_summary(args, device_targets, hw_rows, logger=logger)
     if output:
-        from serving_cast.service.device_comparison import write_comparison
+        from serving_cast.service.device_comparison import format_command, render_comparison
 
         phases = ["mixed"]
         if args.enable_optimize_prefill_decode_ratio:
@@ -474,21 +474,18 @@ def main():
             if args.tpot_limits is not None:
                 phases.append("decode")
         try:
-            write_comparison(
-                output,
+            html = render_comparison(
                 {
                     "phases": phases,
                     "kind": "optimizer",
                     "model": args.model_id,
                     "devices": device_targets,
-                    "command": ["msmodeling", "inference", "throughput-optimizer", *sys.argv[1:]],
+                    "command": format_command(["msmodeling", "inference", "throughput-optimizer", *sys.argv[1:]]),
                     "points": hw_rows.scatter,
                     "limits": {"ttft": args.ttft_limits or None, "tpot": args.tpot_limits or None},
                 },
-                html_only=True,
             )
-            if auto_html:
-                announce_auto_html(output)
+            write_html(output, html, auto=auto_html)
         except (OSError, ValueError) as exc:
             logger.error("Failed to write HTML comparison report to %s: %s", output, exc)
             return 1

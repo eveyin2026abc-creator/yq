@@ -48,8 +48,12 @@ HTML_FILE = Param(
     data_type="string",
     default=None,
     group="Debug",
-    cli_metavar="<FILE>",
-    cli_help="Write a throughput report. Omit FILE for a timestamped report in the current directory.",
+    cli_metavar="FILE",
+    cli_help=(
+        "Compare throughput across devices. Incompatible with --target-qps. "
+        "Use --html-file alone to save MODEL-device-throughput-YYYYMMDD-HHMMSS.html "
+        "in the current directory and show its path, or provide a relative or absolute .html path."
+    ),
 )
 
 # Request (2 params)

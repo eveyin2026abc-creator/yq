@@ -29,7 +29,8 @@ from cli.inference import text_generate
 from cli.inference.reports.comparison import strategies_from_args
 from cli.main import main
 from cli.registry.argparse_adapter import build_argparser
-from cli.registry.modules.text_generate import STRATEGY_SPEC
+from cli.registry.modules.text_generate import SPEC, STRATEGY_SPEC
+from cli.registry.modules.throughput_optimizer import CLI_SPEC
 from tests.helpers.cli_runner import run_cli_main
 
 PREFILL_BATCHES = tuple("--device TEST_DEVICE --prefill --query-length 16 --num-queries 1 2".split())
@@ -48,6 +49,15 @@ REMOVED_OPTIONS = (
     ("--itl-sla-ms", "12"),
 )
 MODEL = "tests/assets/model_config/qwen3_dense_0_6b"
+
+
+@pytest.mark.parametrize(
+    "spec, kind", [(SPEC, "batch-latency"), (STRATEGY_SPEC, "strategy-latency"), (CLI_SPEC, "device-throughput")]
+)
+def test_report_help_with_optional_filename_shows_timestamp_pattern(spec, kind):
+    help_text = build_argparser(spec).format_help()
+    for expected in ("--html-file [FILE]", f"{kind}-YYYYMMDD-HHMMSS.html"):
+        assert expected in help_text, f"expected {expected!r} in {spec.cli_prog} help, got {help_text!r}"
 
 
 def check_output(field, actual, expected):

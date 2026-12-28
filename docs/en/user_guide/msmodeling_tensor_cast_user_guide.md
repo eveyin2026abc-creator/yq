@@ -74,11 +74,11 @@ For MoE models, you can use `--quantize-non-expert-linear-action` to specify an 
 
 Use the network report to see how latency changes with batch size. Use the strategy report to compare specific parallel configurations. To search for configurations across hardware profiles, see [multi-device throughput](msmodeling_throughput_optimizer_user_guide.md#multi-device-html-scatter-plots).
 
-Run the examples from the repository root. Choose any output path ending in `.html` after `--html-file`. All chart data is embedded, so you only need to share the HTML file. The command exits after writing the report. Open the HTML directly in a browser. No server is required. The option writes no companion JSON and leaves explicit exports such as traces unchanged. Pass `--html-file` alone to write `<model>-<phase>-batch-latency-<timestamp>.html` or `<model>-<phase>-strategy-latency-<timestamp>.html` in the current directory. By default the terminal shows the full path.
+Run the examples from the repository root. Choose any output path ending in `.html` after `--html-file`. All chart data is embedded, so you only need to share the HTML file. The command exits after writing the report. Open the HTML directly in a browser. No server is required. The option writes no companion JSON and leaves explicit exports such as traces unchanged. In `--html-file [FILE]`, FILE accepts a relative or absolute path. Pass `--html-file` alone to write `<model>-<phase>-batch-latency-<timestamp>.html` or `<model>-<phase>-strategy-latency-<timestamp>.html` in the current directory. The terminal shows the full path by default. The timestamp uses `YYYYMMDD-HHMMSS`. If the generated name already exists, a suffix such as `-1` or `-2` is added.
 
 ##### Inspect network and operator latency
 
-`--num-queries 1 2 4 8` simulates four separate batches of 1, 2, 4, and 8 concurrent requests. Multiple values require `--html-file`. For a single batch it is optional.
+`--num-queries 1 2 4 8` simulates four separate batches of 1, 2, 4, and 8 concurrent requests. Multiple values require `--html-file`. It is optional for a single network batch. Strategy mode writes `latency-trend.html` when the entire option is omitted.
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \

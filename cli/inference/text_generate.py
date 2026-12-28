@@ -18,6 +18,7 @@ import json
 import logging
 import sys
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from cli.logo import print_logo
@@ -37,7 +38,7 @@ from tensor_cast import config, device_profiles  # noqa: F401
 from tensor_cast.core.compilation_config import apply_compilation_config
 
 from ..utils import (
-    announce_auto_html,
+    write_html,
     auto_html_path,
     LOG_FORMAT,
     argv_has_option,
@@ -133,7 +134,6 @@ def _scoped_output_path(path: str | None, batch_size: int, multiple: bool) -> st
     """Keep one output path for a single run, and split files when several batches run."""
     if not path or not multiple:
         return path
-    from pathlib import Path
 
     file = Path(path)
     return str(file.with_name(f"{file.stem}.batch{batch_size}{file.suffix}"))
@@ -143,7 +143,6 @@ def _export_empirical_metrics(model_runner, path: str | None) -> None:
     """Write the existing profiling metrics JSON. An empty path exports nothing."""
     if not path:
         return
-    from pathlib import Path
 
     from tensor_cast.performance_model.empirical import EmpiricalPerformanceModel
     from tensor_cast.performance_model.metrics_collector import MetricsCollector
@@ -286,6 +285,20 @@ def format_text_generate_command(arguments: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _run_strategy_cli(raw_argv):
+    from cli.inference.reports.comparison import run_strategy_report
+
+    parser = build_argparser(STRATEGY_SPEC)
+    parser.allow_abbrev = False
+    if sum(arg.split("=", 1)[0] == "--device" for arg in raw_argv) > 1:
+        parser.error("Pass --device once; use throughput-optimizer for multiple devices")
+    args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
+    if args.output is None:
+        args.output = auto_html_path(args, "strategy-latency")
+    command = format_text_generate_command(raw_argv)
+    return run_strategy_report(args, command, parser, html_only=True)
+
+
 def main():
     """
     Main function to parse arguments and run the inference simulation.
@@ -296,17 +309,7 @@ def main():
     """
     raw_argv = sys.argv[1:]
     if argv_has_option(raw_argv, "--strategy"):
-        from cli.inference.reports.comparison import run_strategy_report
-
-        parser = build_argparser(STRATEGY_SPEC)
-        parser.allow_abbrev = False
-        if sum(arg.split("=", 1)[0] == "--device" for arg in raw_argv) > 1:
-            parser.error("Pass --device once; use throughput-optimizer for multiple devices")
-        args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
-        if args.output is None:
-            args.output = auto_html_path(args, "strategy-latency")
-        command = format_text_generate_command(raw_argv)
-        return run_strategy_report(args, command, parser, html_only=True)
+        return _run_strategy_cli(raw_argv)
 
     args = arg_parse()
     print_logo()
@@ -383,7 +386,7 @@ def main():
     if auto_html:
         html_file = auto_html_path(args, "batch-latency")
     if html_file:
-        from cli.inference.reports.output import emit_report
+        from cli.inference.reports.latency import render_html
         from cli.inference.reports.sweep import sweep_loaded_runner
 
         sweep = args.num_query_sweep
@@ -405,9 +408,10 @@ def main():
                 after_batch=outputs.after_batch,
             )
         report.command = format_text_generate_command(raw_argv)
-        emit_report(report, html_file, build_argparser(_CLI_SPEC))
-        if auto_html:
-            announce_auto_html(html_file)
+        try:
+            write_html(html_file, render_html(report, download_name=Path(html_file).name), auto=auto_html)
+        except (OSError, ValueError) as exc:
+            build_argparser(_CLI_SPEC).error(str(exc))
         return 0
 
     logger.info("Running inference...")

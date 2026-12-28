@@ -355,10 +355,17 @@ def auto_html_path(args: argparse.Namespace, kind: str) -> str:
     return str(path)
 
 
-def announce_auto_html(path: str) -> None:
-    """Show the generated filename when default logging suppresses the writer's INFO message."""
-    if not logging.getLogger().isEnabledFor(logging.INFO) and not argv_has_option(
-        sys.argv[1:], "--log-level", "--log_level", "-q", "--quiet"
+def write_html(output: str, html: str, *, auto: bool = False) -> None:
+    """Write one offline report and keep stdout available for simulation results."""
+    path = Path(output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(html, encoding="utf-8")
+    logger = logging.getLogger(__name__)
+    logger.info("Wrote %s", path)
+    if (
+        auto
+        and not logger.isEnabledFor(logging.INFO)
+        and not argv_has_option(sys.argv[1:], "--log-level", "--log_level", "-q", "--quiet")
     ):
         print(f"Wrote {path}", file=sys.stderr)
 

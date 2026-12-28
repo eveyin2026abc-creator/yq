@@ -74,11 +74,11 @@ MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影�
 
 想看一个模型随并发变化的时延，使用整网报告。想比较指定的并行方案，使用多策略报告。想让优化器搜索配置并比较硬件，参见[多设备吞吐对比](msmodeling_throughput_optimizer_user_guide.md#多设备-html-散点图)。
 
-在仓库根目录运行以下示例。`--html-file` 后的路径和文件名可自定，扩展名为 `.html`。图表数据已内嵌，只需分享这一个文件。命令写完报告后即退出。用浏览器直接打开 HTML，无需启动服务。该选项不会额外写入同名 JSON，也不改变显式指定的 Trace 等导出。单独传入 `--html-file` 时，当前目录会生成 `模型-阶段-batch-latency-时间戳.html` 或 `模型-阶段-strategy-latency-时间戳.html`，默认在终端显示完整路径。
+在仓库根目录运行以下示例。`--html-file` 后的路径和文件名可自定，扩展名为 `.html`。图表数据已内嵌，只需分享这一个文件。命令写完报告后即退出。用浏览器直接打开 HTML，无需启动服务。该选项不会额外写入同名 JSON，也不改变显式指定的 Trace 等导出。`--html-file [FILE]` 中的 FILE 可填相对或绝对路径。只写 `--html-file` 时，当前目录会生成 `模型-阶段-batch-latency-时间戳.html` 或 `模型-阶段-strategy-latency-时间戳.html`，默认在终端显示完整路径。时间戳格式为 `YYYYMMDD-HHMMSS`，自动命名遇到已有文件时追加 `-1`、`-2` 等序号。
 
 ##### 查看整网和算子时延
 
-`--num-queries 1 2 4 8` 表示分别模拟 1、2、4、8 个并发请求。传入多个值时必须指定 `--html-file`。只模拟一个批次时可省略。
+`--num-queries 1 2 4 8` 表示分别模拟 1、2、4、8 个并发请求。传入多个值时必须指定 `--html-file`。普通单批次可省略该选项。多策略模式省略整个选项时写入 `latency-trend.html`。
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \

@@ -753,7 +753,7 @@ For PD Disaggregation and PD Ratio modes, the cross-hardware summary tables cont
 
 #### Multi-device HTML scatter plots
 
-Run the example from the repository root to search two hardware profiles with the same device count and latency limits. Set the path with `--html-file` and open `multi-device.html` offline. No companion JSON is required. Pass `--html-file` alone to write `<model>-device-throughput-<timestamp>.html` in the current directory. By default the terminal shows the full path.
+Run the example from the repository root to search two hardware profiles with the same device count and latency limits. Set the path with `--html-file` and open `multi-device.html` offline. No companion JSON is required. In `--html-file [FILE]`, FILE accepts a relative or absolute path. Pass `--html-file` alone to write `<model>-device-throughput-<timestamp>.html` in the current directory. The terminal shows the full path by default. The timestamp uses `YYYYMMDD-HHMMSS`. If the generated name already exists, a suffix such as `-1` or `-2` is added.
 
 ```bash
 msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_0_6b \

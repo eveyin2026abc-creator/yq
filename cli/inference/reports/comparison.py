@@ -20,9 +20,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+from pathlib import Path
 
 from cli.inference.reports.output import emit_report
+from cli.inference.reports.strategy import render_strategy_html
 from cli.inference.reports.sweep import StrategySpec, run_strategy_comparison
+from cli.utils import write_html
 
 
 def _strategy_from_mapping(values: dict, *, default_name: str | None = None) -> StrategySpec:
@@ -95,12 +98,12 @@ def run_strategy_report(
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         strategies = strategies_from_args(args)
-        return _export(args, command, parser, strategies, html_only)
+        return _export(args, command, parser, strategies, html_only=html_only)
     except (OSError, ValueError, argparse.ArgumentTypeError) as exc:
         parser.error(str(exc))
 
 
-def _export(args, command, parser, strategies, html_only):
+def _export(args, command, parser, strategies, *, html_only=False):
     report = run_strategy_comparison(
         device=args.device,
         model_id=args.model_id,
@@ -114,5 +117,8 @@ def _export(args, command, parser, strategies, html_only):
         command=command,
         metrics=["itl" if args.decode else "ttft"],
     )
-    emit_report(report, args.output, parser, html_only=html_only)
+    if html_only:
+        write_html(args.output, render_strategy_html(report, download_name=Path(args.output).name), auto=True)
+    else:
+        emit_report(report, args.output, parser)
     return 0
