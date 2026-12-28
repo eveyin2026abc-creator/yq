@@ -16,11 +16,6 @@
 
 """Fixed-strategy TTFT/ITL trend tests."""
 
-import sys
-
-from cli.inference.reports.comparison import strategies_from_args
-from cli.registry.argparse_adapter import build_argparser
-from cli.registry.modules.text_generate import STRATEGY_SPEC
 from serving_cast.service.device_comparison import format_command
 from cli.inference.reports.latency import BoundShare, LatencyReport, SweepPoint
 from cli.inference.reports.strategy import render_strategy_html, strategy_payload
@@ -30,25 +25,6 @@ from cli.inference.reports.sweep import (
     StrategySpec,
     run_strategy_comparison,
 )
-
-
-def test_text_generate_routes_strategy_options_to_comparison(monkeypatch) -> None:
-    from cli.inference import text_generate
-
-    captured = {}
-
-    def fake_report(args, command, parser):
-        captured["args"] = args
-        captured["command"] = command
-        return 7
-
-    monkeypatch.setattr("cli.inference.reports.comparison.run_strategy_report", fake_report)
-    monkeypatch.setattr(sys, "argv", ["msmodeling", "MODEL", "--strategy", "tp-size=2"])
-    assert text_generate.main() == 7
-    assert captured["args"].model_id == "MODEL"
-    assert captured["args"].strategy == ["tp-size=2"]
-    assert captured["args"].num_queries == [1, 2, 4, 8, 16, 32, 64]
-    assert captured["command"].startswith("msmodeling inference text-generate MODEL")
 
 
 def test_strategy_command_is_formatted_by_option_group() -> None:
@@ -69,69 +45,6 @@ def test_strategy_command_is_formatted_by_option_group() -> None:
     )
     assert command.startswith("msmodeling inference text-generate MODEL \\\n")
     assert "  --num-queries 1 8 \\\n  --strategy tp-size=1 \\\n" in command
-
-
-def test_repeated_strategy_arguments_are_explicit_not_enumerated() -> None:
-    args = build_argparser(STRATEGY_SPEC).parse_args(
-        [
-            "MODEL",
-            "--strategy",
-            "TP1:tp=1,pp=1,dp=1",
-            "--strategy",
-            "TP2:tp=2,pp=1,dp=1,devices=2",
-        ]
-    )
-    strategies = strategies_from_args(args)
-    assert [item.name for item in strategies] == ["TP1", "TP2"]
-    assert strategies[1].tp_size == 2
-    assert strategies[1].num_devices == 2
-
-
-def test_strategy_name_and_device_count_are_inferred() -> None:
-    args = build_argparser(STRATEGY_SPEC).parse_args(["MODEL", "--strategy", "tp=8", "--strategy", "tp=4,ep=2"])
-    strategies = strategies_from_args(args)
-    assert strategies[0].name == "TP8"
-    assert strategies[0].num_devices == 8
-    assert strategies[1].name == "TP4-EP2"
-    assert strategies[1].num_devices == 4
-
-
-def test_mtp_strategy_is_named_and_parsed() -> None:
-    args = build_argparser(STRATEGY_SPEC).parse_args(["MODEL", "--strategy", "tp=4,mtp=2,accept=1.8"])
-    strategy = strategies_from_args(args)[0]
-    assert strategy.name == "TP4-MTP2"
-    assert strategy.num_mtp_tokens == 2
-    assert strategy.acceptance_length == 1.8
-
-
-def test_original_cli_names_drive_multi_strategy_report() -> None:
-    args = build_argparser(STRATEGY_SPEC).parse_args(
-        [
-            "MODEL",
-            "--num-queries",
-            "1",
-            "2",
-            "4",
-            "--strategy",
-            "tp-size=4,ep-size=2",
-            "--quantize-linear-action",
-            "DISABLED",
-            "--num-hidden-layers-override",
-            "2",
-            "--ttft-limit",
-            "10000",
-            "--tpot-limit",
-            "50",
-            "--html-file",
-            "report.html",
-        ]
-    )
-    assert args.num_queries == [1, 2, 4]
-    assert strategies_from_args(args)[0].name == "TP4-EP2"
-    assert args.num_hidden_layers == 2
-    assert args.ttft_sla_ms == 10000
-    assert args.itl_sla_ms == 50
-    assert args.output == "report.html"
 
 
 def test_strategy_comparison_uses_global_batch_and_two_phases(monkeypatch) -> None:

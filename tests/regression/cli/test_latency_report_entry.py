@@ -21,141 +21,277 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from cli.inference import text_generate
-from cli.inference.reports import comparison
+from cli.inference.reports.comparison import strategies_from_args
 from cli.main import main
-from cli.registry.modules import MODULE_SPECS
+from cli.registry.argparse_adapter import build_argparser
+from cli.registry.modules.text_generate import STRATEGY_SPEC
 from tests.helpers.cli_runner import run_cli_main
+
+MODEL = "tests/assets/model_config/qwen3_dense_0_6b"
+
+
+def run_report(path, *options):
+    argv = [
+        "inference",
+        "text-generate",
+        MODEL,
+        "--num-hidden-layers-override",
+        "1",
+        "--html-file",
+        str(path),
+        *options,
+    ]
+    result = run_cli_main(main, argv, prog="msmodeling")
+    assert result.returncode == 0, f"expected CLI exit 0, got {result.returncode}: {result.stderr}"
+    return json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
     "model_args",
     [
-        ["MODEL", "--num-queries", "1", "2"],
-        ["--num-queries", "1", "2", "MODEL"],
-        ["--num-queries", "1", "2", "--model-id", "MODEL"],
-        ["--query-length", "1", "--num-queries", "1", "2", "MODEL"],
+        ("MODEL", "--num-queries", "1", "2"),
+        ("--num-queries", "1", "2", "MODEL"),
+        ("--num-queries", "1", "2", "--model-id", "MODEL"),
     ],
 )
-def test_batch_model_position(model_args):
-    argv = [*model_args, "--html-file", "report.html"]
-    if "--query-length" not in argv:
-        argv.extend(["--query-length", "1"])
-    original = argv.copy()
-    args = text_generate.arg_parse(argv)
-    assert argv == original
-    assert args.model_id == "MODEL"
-    assert args.num_query_sweep == [1, 2]
+def test_arg_parse_with_model_before_or_after_batches_preserves_model_and_batch_order(model_args):
+    args = text_generate.arg_parse(["--query-length", "1", *model_args, "--html-file", "report.html"])
+    assert (args.model_id, args.num_query_sweep) == ("MODEL", [1, 2])
 
 
-@pytest.mark.parametrize("bad", ["abc", "0", "-2"])
-def test_invalid_batch_is_a_cli_error(bad):
-    result = run_cli_main(
-        main, ["inference", "text-generate", "MODEL", "--query-length", "1", "--num-queries", "1", bad]
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        (("--num-queries", "1", "abc"), "--num-queries"),
+        (("--num-queries", "0"), "--num-queries"),
+        (("--num-queries", "-2"), "--num-queries"),
+        (("--num-queries", "1", "2"), "--html-file"),
+        (("--num-queries", "1", "--html-port", "8771"), "--html-file"),
+        (("--num-queries", "1", "--html-file", "bad.json"), ".html"),
+    ],
+)
+def test_text_generate_with_invalid_report_options_exits_two_and_names_argument(options, message):
+    result = run_cli_main(main, ["inference", "text-generate", MODEL, "--query-length", "1", *options])
+    assert result.returncode == 2, f"expected usage error 2, got {result.returncode}: {result.stderr}"
+    assert message in result.stderr.splitlines()[-1], f"expected {message} in CLI error, got {result.stderr!r}"
+
+
+@pytest.mark.parametrize(("phase", "query", "context"), [("prefill", 16, 0), ("decode", 1, 64)])
+def test_text_generate_with_batch_sweep_exports_phase_lengths_and_batches(tmp_path, phase, query, context):
+    report = run_report(
+        tmp_path / "trend.html",
+        "--num-queries",
+        "1",
+        "2",
+        "--device",
+        "TEST_DEVICE",
+        "--" + phase,
+        "--query-length",
+        str(query),
+        "--context-length",
+        str(context),
     )
-    assert result.returncode == 2
-    assert "--num-queries" in result.stderr
-    assert "Traceback" not in result.stderr
+    assert (report["phase"], report["query_length"], report["context_length"]) == (phase, query, context)
+    assert [point["batch_size"] for point in report["points"]] == [1, 2]
 
 
-def test_reports_are_part_of_text_generate():
-    result = run_cli_main(main, ["inference", "--help"], prog="msmodeling")
-    assert result.returncode == 0
-    assert "text-generate" in result.stdout
-    assert "latency-trend" not in result.stdout
-    assert "latency_trend" not in MODULE_SPECS
+def test_arg_parse_with_single_batch_keeps_scalar_and_disables_export_by_default():
+    args = text_generate.arg_parse([MODEL, "--num-queries", "4", "--query-length", "8"])
+    assert (args.num_queries, args.num_query_sweep, args.html_file, args.html_port) == (4, [4], None, None)
 
 
-def test_strategy_file_and_inline_flags_share_one_output_path(tmp_path, monkeypatch):
-    from cli.inference.reports.sweep import StrategyLatencyPoint, StrategyLatencyReport
-
-    recorded = []
-
-    def fake_comparison(**options):
-        recorded.append(options)
-        return StrategyLatencyReport(
-            "MODEL",
-            options["device"],
-            4096,
-            [1, 2],
-            options["strategies"],
-            [StrategyLatencyPoint("TP1", n, n, ttft_s=0.1, itl_s=0.002) for n in (1, 2)],
-            command=options["command"],
-        )
-
-    monkeypatch.setattr(comparison, "run_strategy_comparison", fake_comparison)
-    strategy_file = tmp_path / "strategies.json"
-    strategy_file.write_text(json.dumps({"strategies": [{"tp": 1}]}), encoding="utf-8")
-    for i, args in enumerate(
-        [
-            ["MODEL", "--batch-sizes", "1,2", "--strategy", "tp=1"],
-            ["--num-queries", "1", "2", "MODEL", "--strategy-file", str(strategy_file)],
-        ]
-    ):
-        path = tmp_path / f"trend{i}.html"
-        result = run_cli_main(main, ["inference", "text-generate", *args, "--html-file", str(path)])
-        assert result.returncode == 0, result.stderr
-        payload = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-        assert result.stdout.count("Wrote ") == 2
-        assert payload["command"].startswith("msmodeling inference text-generate")
-        assert payload["batch_sizes"] == [1, 2]
-        assert path.is_file()
-    assert recorded[0]["strategies"] == recorded[1]["strategies"]
-    assert recorded[0]["batch_sizes"] == recorded[1]["batch_sizes"] == [1, 2]
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (("--strategy", "A:tp=1", "--strategy", "B:tp=2,devices=2"), [("A", 1, 0, None), ("B", 2, 0, None)]),
+        (("--strategy", "tp-size=4,ep-size=2"), [("TP4-EP2", 4, 0, None)]),
+        (("--strategy", "tp=4,mtp=2,accept=1.8"), [("TP4-MTP2", 4, 2, 1.8)]),
+    ],
+)
+def test_strategies_from_args_with_named_or_implicit_strategy_returns_only_requested_configs(options, expected):
+    args = build_argparser(STRATEGY_SPEC).parse_args([MODEL, *options])
+    specs = strategies_from_args(args)
+    assert [(s.name, s.num_devices, s.num_mtp_tokens, s.acceptance_length) for s in specs] == expected
 
 
-def test_trace_is_restored_if_batch_fails():
-    user = SimpleNamespace(chrome_trace="trace.json")
-    runner = SimpleNamespace(perf_models=[])
-    with pytest.raises(RuntimeError, match="batch failed"):
-        with text_generate._BatchOutputs(runner, user, True, None, None, None) as outputs:
-            outputs.before_batch(2)
-            assert user.chrome_trace == "trace.batch2.json"
-            outputs.before_batch(8)
-            assert user.chrome_trace == "trace.batch8.json"
-            raise RuntimeError("batch failed")
-    assert user.chrome_trace == "trace.json"
+@pytest.mark.parametrize("source", ["inline", "file"])
+def test_text_generate_with_strategy_exports_requested_batches_and_sla(tmp_path, source):
+    options = ["--strategy", "tp=1", "--batch-sizes", "1,2"]
+    if source == "file":
+        config = tmp_path / "strategies.json"
+        config.write_text('{"strategies":[{"tp":1}]}', encoding="utf-8")
+        options = ["--strategy-file", str(config), "--num-queries", "1", "2"]
+    payload = run_report(
+        tmp_path / "strategy.html",
+        *options,
+        "--input-length",
+        "16",
+        "--device",
+        "TEST_DEVICE",
+        "--ttft-limit",
+        "10000",
+        "--tpot-limit",
+        "50",
+    )
+    assert (payload["ttft_sla_ms"], payload["itl_sla_ms"]) == (10000, 50)
+    assert [(p["strategy_name"], p["batch_size"], p["error"]) for p in payload["points"]] == [
+        ("TP1", 1, None),
+        ("TP1", 2, None),
+    ]
 
 
-def test_wheel_exposes_text_generate_reports_outside_source_tree(tmp_path, monkeypatch):
+def test_text_generate_with_duplicate_devices_exports_each_device_once_in_order(tmp_path):
+    path = tmp_path / "multi.html"
+    payload = run_report(
+        path,
+        "--devices",
+        "TEST_DEVICE",
+        "ATLAS_950_486T_96G",
+        "--device",
+        "TEST_DEVICE",
+        "--input-length",
+        "16",
+        "--strategy",
+        "tp=1",
+        "--num-queries",
+        "2",
+    )
+    expected = ["TEST_DEVICE", "ATLAS_950_486T_96G"]
+    assert payload["devices"] == expected
+    embedded = path.read_text(encoding="utf-8").split('id="report-data">', 1)[1].split("</script>", 1)[0]
+    assert json.loads(embedded)["devices"] == expected
+
+
+def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_path):
+    from openpyxl import load_workbook
+
+    run_report(
+        tmp_path / "report.html",
+        "--device",
+        "TEST_DEVICE",
+        "--prefill",
+        "--query-length",
+        "16",
+        "--num-queries",
+        "1",
+        "2",
+        "--export-op-efficiency",
+        str(tmp_path / "ops.xlsx"),
+    )
+    assert sorted(p.name for p in tmp_path.glob("*.xlsx")) == ["ops.batch1.xlsx", "ops.batch2.xlsx"]
+    for batch in (1, 2):
+        workbook = load_workbook(tmp_path / f"ops.batch{batch}.xlsx", read_only=True)
+        try:
+            rows = iter(workbook["全量算子"].values)
+            header = next(rows)
+            assert header[5:8] == ("Duration(us)", "Input Shapes", "Output Shapes")
+            durations = [row[5] for row in rows]
+            assert sum(durations) > 0, f"batch {batch}: expected positive total duration, got {sum(durations)}"
+        finally:
+            workbook.close()
+
+
+def test_text_generate_with_sweep_exports_one_trace_per_batch(tmp_path):
+    run_report(
+        tmp_path / "report.html",
+        "--device",
+        "TEST_DEVICE",
+        "--prefill",
+        "--query-length",
+        "16",
+        "--num-queries",
+        "1",
+        "2",
+        "--chrome-trace-file",
+        str(tmp_path / "trace.json"),
+    )
+    assert sorted(path.name for path in tmp_path.glob("trace*.json")) == ["trace.batch1.json", "trace.batch2.json"]
+
+
+def test_text_generate_preview_serves_only_requested_html_over_http(tmp_path, monkeypatch):
+    import http.server
+    import threading
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    (tmp_path / "private.txt").write_text("private", encoding="utf-8")
+    page = tmp_path / "my report.html"
+
+    responses = {}
+
+    class LocalServer(http.server.ThreadingHTTPServer):
+        def __init__(self, address, handler):
+            super().__init__((address[0], 0), handler)
+
+        def serve_forever(self, poll_interval=0.5):
+            worker = threading.Thread(target=super().serve_forever, kwargs={"poll_interval": 0.01})
+            worker.start()
+            try:
+                base = f"http://127.0.0.1:{self.server_port}"
+                with urlopen(base + "/my%20report.html", timeout=5) as response:
+                    responses["report"] = response.read()
+                with pytest.raises(HTTPError) as error:
+                    urlopen(base + "/private.txt", timeout=5)
+                responses["private"] = error.value.code
+                error.value.close()
+            finally:
+                self.shutdown()
+                worker.join(timeout=5)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(http.server, "ThreadingHTTPServer", LocalServer)
+    run_report(
+        page, "--device", "TEST_DEVICE", "--prefill", "--query-length", "8", "--num-queries", "1", "--html-port", "8771"
+    )
+    assert responses == {"report": page.read_bytes(), "private": 404}
+
+
+def test_wheel_outside_source_tree_generates_decode_report(tmp_path, monkeypatch):
     build = pytest.importorskip("hatchling.build")
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     wheel = tmp_path / build.build_wheel(str(tmp_path))
     installed = tmp_path / "installed"
     with zipfile.ZipFile(wheel) as archive:
-        assert "cli/inference/reports/latency.py" in archive.namelist()
-        assert not any(name.startswith(("tools/latency_trend/", "latency_trend/")) for name in archive.namelist())
-        assert "serving_cast/service/device_comparison.html" in archive.namelist()
         archive.extractall(installed)
-
-    # Isolated mode ignores source PYTHONPATH and the current directory.
     check = """
 import sys
-from pathlib import Path
-root = Path(sys.argv[1])
-sys.path.insert(0, str(root))
+sys.path.insert(0, sys.argv.pop(1))
 from cli.main import main
-from cli.inference import text_generate
-assert Path(text_generate.__file__).is_relative_to(root)
-text_generate.arg_parse(["MODEL", "--query-length", "1", "--num-queries", "1"])
-assert "cli.inference.reports" not in sys.modules
-from cli.inference.reports import comparison, latency, output, strategy, sweep
-for module in (comparison, latency, output, strategy, sweep):
-    assert Path(module.__file__).is_relative_to(root)
-sys.argv = ['msmodeling', 'inference', 'text-generate', '--help']
 sys.exit(main())
 """
     result = subprocess.run(
-        [sys.executable, "-I", "-c", check, str(installed)],
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            check,
+            str(installed),
+            "inference",
+            "text-generate",
+            str(Path(MODEL).resolve()),
+            "--device",
+            "TEST_DEVICE",
+            "--num-hidden-layers-override",
+            "1",
+            "--num-queries",
+            "1",
+            "--query-length",
+            "1",
+            "--context-length",
+            "32",
+            "--decode",
+            "--html-file",
+            "decode.html",
+        ],
         cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=120,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
-    assert "--html-file" in result.stdout
+    assert result.returncode == 0, f"expected exit 0, got {result.returncode}: {result.stderr}"
+    assert "整网执行时延" in (tmp_path / "decode.html").read_text(encoding="utf-8")

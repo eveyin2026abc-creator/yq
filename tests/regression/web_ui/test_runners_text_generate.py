@@ -85,6 +85,21 @@ class TestParseIntList:
             _parse_int_list("1, abc 3")
 
 
+def test_execute_with_comma_separated_batches_returns_one_integer_batch_per_case():
+    params = {
+        "model-id": "tests/assets/model_config/qwen3_dense_0_6b",
+        "device": "TEST_DEVICE",
+        "num-queries": "1,4,8",
+        "query-length": 8,
+        "tp-size": 1,
+        "num-hidden-layers-override": 1,
+        "quantize-linear-action": "DISABLED",
+        "quantize-attention-action": "DISABLED",
+    }
+    records, _ = execute(params)
+    assert [row["config"]["num_queries"] for row in records] == [1, 4, 8], records
+
+
 class TestExpandCases:
     """Tests for expand_cases (shared via _multicase)."""
 
@@ -92,10 +107,6 @@ class TestExpandCases:
         from runners.text_generate import _MULTI_CASE_FIELDS_WITH_PARSERS
 
         return dict(_MULTI_CASE_FIELDS_WITH_PARSERS)
-
-    def test_batch_text_expands_to_integer_cases(self):
-        cases = expand_cases({"num-queries": "1,4,8"}, self._text_fields())
-        assert [case["num-queries"] for case in cases] == [1, 4, 8]
 
     def test_single_case_no_multi_fields(self):
         cases = expand_cases({"model-id": "m"}, self._text_fields())

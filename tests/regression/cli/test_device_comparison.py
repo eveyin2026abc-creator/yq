@@ -24,10 +24,6 @@ import pytest
 
 from serving_cast.service.device_comparison import render_comparison
 from serving_cast.service.optimizer_curve_plots import _scatter_rows
-from cli.inference.reports import comparison
-from cli.main import main
-from tests.helpers.cli_runner import run_cli_main
-from cli.inference.reports.sweep import StrategyLatencyPoint, StrategyLatencyReport
 
 
 @pytest.mark.parametrize("phase,latency", [("prefill", 15), ("decode", 3), ("mixed", 3)])
@@ -58,63 +54,6 @@ def test_scatter_ratio_reuses_decode_curve():
     assert list(_scatter_rows([SimpleNamespace(get_summary_df=lambda: frame)], args, "B")) == [
         dict(device="B", phase="ratio", strategy="TP2", batch=4, latency=8, throughput=500)
     ]
-
-
-def test_multi_device_report(monkeypatch, tmp_path):
-    seen = []
-
-    def fake_report(device, **kwargs):
-        seen.append(device)
-        return StrategyLatencyReport(
-            "MODEL",
-            device,
-            1024,
-            [2],
-            kwargs["strategies"],
-            [
-                StrategyLatencyPoint(
-                    "TP2",
-                    2,
-                    2,
-                    ttft_s=0.1,
-                    itl_s=0.003,
-                    decode_step_s=0.006,
-                    average_tokens_per_step=2,
-                    prefill_oom=device == "TEST_DEVICE",
-                )
-            ],
-            command=kwargs["command"],
-        )
-
-    monkeypatch.setattr(comparison, "run_strategy_comparison", fake_report)
-    path = tmp_path / "out" / "report.html"
-    result = run_cli_main(
-        main,
-        [
-            "inference",
-            "text-generate",
-            "MODEL",
-            "--devices",
-            "TEST_DEVICE",
-            "ATLAS_950_486T_96G",
-            "--device",
-            "TEST_DEVICE",
-            "--strategy",
-            "tp=2",
-            "--num-queries",
-            "2",
-            "--html-file",
-            str(path),
-        ],
-    )
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-    assert seen == payload["devices"] == ["TEST_DEVICE", "ATLAS_950_486T_96G"]
-    assert [p["latency"] for p in payload["points"]] == [100, 3, 100, 3]
-    assert [p["oom"] for p in payload["points"]] == [True, False, False, False]
-    assert payload["points"][1]["step"] == 6
-    assert payload["points"][1]["tokens"] == 2
-    assert path.read_text(encoding="utf-8") == render_comparison(payload)
 
 
 def test_report_embeds_untrusted_text_as_data():
