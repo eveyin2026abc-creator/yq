@@ -286,19 +286,16 @@ def test_large_strategy_table_collapses_and_keeps_every_latency() -> None:
     assert table.count("<small class='bad'>OOM</small>") == len(specs)
 
 
-def test_strategy_export_from_inline_and_file(monkeypatch, tmp_path):
+def test_strategy_export_with_two_inline_strategies(monkeypatch, tmp_path):
     import argparse
     import json
     import pytest
 
     from cli.inference.reports import comparison
 
-    source = tmp_path / "strategies.json"
-    source.write_text('[{"tp": 2, "ep": 2}]', encoding="utf-8")
     output = tmp_path / "nested" / "report.html"
     args = argparse.Namespace(
-        strategy=["tp=1"],
-        strategy_file=str(source),
+        strategy=["tp=1", "tp=2,ep=2"],
         device=["TEST_DEVICE"],
         model_id="model",
         num_queries=[1],
@@ -308,7 +305,8 @@ def test_strategy_export_from_inline_and_file(monkeypatch, tmp_path):
         num_hidden_layers=1,
         ttft_sla_ms=None,
         itl_sla_ms=None,
-        metrics="ttft,itl",
+        prefill=False,
+        decode=False,
         output=str(output),
     )
 
@@ -322,7 +320,7 @@ def test_strategy_export_from_inline_and_file(monkeypatch, tmp_path):
     assert [s["tp_size"] for s in data["strategies"]] == [1, 2]
     assert "TP2" in output.read_text(encoding="utf-8")
 
-    args.output = str(source / "blocked.html")
+    args.output = str(output / "blocked.html")
     with pytest.raises(SystemExit) as error:
         comparison.run_strategy_report(args, "example", argparse.ArgumentParser())
     assert error.value.code == 2
@@ -331,13 +329,6 @@ def test_strategy_export_from_inline_and_file(monkeypatch, tmp_path):
     monkeypatch.setattr(comparison, "check_device_targets", lambda targets, logger: targets.device)
     assert comparison.run_strategy_report(args, "example", argparse.ArgumentParser()) == 0
     assert json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))["devices"] == args.device
-    for name, content in [("bad.json", "[null]"), ("bad.yaml", "strategies: [")]:
-        path = tmp_path / name
-        path.write_text(content, encoding="utf-8")
-        args.strategy_file = str(path)
-        with pytest.raises(SystemExit) as error:
-            comparison.run_strategy_report(args, "example", argparse.ArgumentParser())
-        assert error.value.code == 2
 
 
 def test_no_per_rank_batch_omits_command():

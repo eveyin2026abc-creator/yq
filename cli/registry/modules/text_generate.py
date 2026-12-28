@@ -508,9 +508,9 @@ SPEC = ModuleSpec(
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 1 2 4 8 "
         "--query-length 1 --context-length 4096 --decode --device TEST_DEVICE "
         "--dump-op-bound-results --html-file latency-trend.html\n"
-        "# Compare fixed strategies (or use --strategy-file for JSON/YAML)\n"
+        "# Compare fixed strategies (both phases by default; choose --prefill or --decode for one)\n"
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --input-length 1024 "
-        "--strategy tp=1 --strategy tp=2 --metrics ttft,itl --html-file strategies.html"
+        "--strategy tp=1 --strategy tp=2 --html-file strategies.html"
     ),
     cli_output_help=(
         "Metrics table on stdout. Optional chrome trace via --chrome-trace-file. "
@@ -668,7 +668,6 @@ STRATEGY_SPEC = ModuleSpec(
             cli_help="Repeat to compare fixed strategies, e.g. tp=4,ep=2,mtp=2,accept=1.8. "
             "Name and device count are inferred when omitted. No search is performed.",
         ),
-        Param(name="strategy-file", data_type="string", cli_help="JSON or YAML file with a strategies list."),
         Param(
             name="ttft-limit",
             data_type="number",
@@ -683,7 +682,8 @@ STRATEGY_SPEC = ModuleSpec(
             cli_dest="itl_sla_ms",
             cli_help="ITL/TPOT limit in milliseconds per token.",
         ),
-        Param(name="metrics", data_type="string", default="ttft,itl", cli_help="Metrics: ttft, itl, or ttft,itl."),
+        PREFILL.override(cli_help="Only compare TTFT. Omit both phase flags to compare TTFT and ITL."),
+        DECODE.override(cli_help="Only compare ITL. Mutually exclusive with --prefill."),
         Param(
             name="quantize-linear-action",
             data_type="string",

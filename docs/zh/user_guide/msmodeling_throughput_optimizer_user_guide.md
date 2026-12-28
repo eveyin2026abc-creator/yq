@@ -786,7 +786,6 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --strategy tp=2 \
   --input-length 1024 \
   --num-queries 2 4 8 16 32 64 \
-  --metrics ttft,itl \
   --ttft-limit 200 \
   --tpot-limit 5 \
   --html-file strategies.html

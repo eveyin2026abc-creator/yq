@@ -99,10 +99,12 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
-  --num-queries 1 2 4 8 --input-length 1024 --metrics ttft,itl \
+  --num-queries 1 2 4 8 --input-length 1024 \
   --strategy tp=1 --strategy tp=2 --device TEST_DEVICE \
   --html-file strategies.html
 ```
+
+多策略模式默认同时运行两个阶段。仅看 TTFT 时加 `--prefill`，仅看 ITL 时加 `--decode`，两者互斥。未指定 `--strategy` 时仍默认运行 Prefill。
 
 打开 `strategies.html`，选择 Prefill 查看首 Token 时延（TTFT），选择 Decode 查看相邻输出 Token 的平均间隔（ITL）。点击右侧策略可同时筛选图表和明细表。将纵轴切换为单卡吞吐，可比较同一时延下的吞吐。
 

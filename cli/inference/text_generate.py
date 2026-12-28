@@ -296,7 +296,7 @@ def main():
     # The normal parser and execution path remain untouched unless a strategy
     # option is explicitly present.
     raw_argv = sys.argv[1:]
-    if argv_has_option(raw_argv, "--strategy") or argv_has_option(raw_argv, "--strategy-file"):
+    if argv_has_option(raw_argv, "--strategy"):
         from cli.inference.reports.comparison import run_strategy_report
         from serving_cast.service.device_comparison import format_command
 

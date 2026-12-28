@@ -1124,8 +1124,10 @@ def parse_latency_batches(raw: str) -> list[int]:
 
 def strategy_report(params: dict[str, Any]) -> str | None:
     """Validate the legacy batch option and cross-field constraints of fixed-strategy reports."""
-    if not (params.get("strategy") or params.get("strategy-file")):
-        return "Expected --strategy or --strategy-file"
+    if not params.get("strategy"):
+        return "Expected --strategy"
+    if params.get("prefill") and params.get("decode"):
+        return "--prefill and --decode are mutually exclusive"
     if params.get("num-queries") is None:
         try:
             params["num-queries"] = parse_latency_batches(params.get("batch-sizes", ""))

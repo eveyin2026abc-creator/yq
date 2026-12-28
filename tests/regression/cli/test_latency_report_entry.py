@@ -101,11 +101,7 @@ def test_text_generate_with_invalid_report_options_exits_two_and_names_argument(
 def test_text_generate_with_batch_sweep_exports_phase_lengths_and_batches(tmp_path, phase, query, context):
     report = run_report(
         tmp_path / "trend.html",
-        "--num-queries",
-        "1",
-        "2",
-        "--device",
-        "TEST_DEVICE",
+        *"--num-queries 1 2 --device TEST_DEVICE".split(),
         "--" + phase,
         "--query-length",
         str(query),
@@ -144,45 +140,38 @@ def test_strategies_from_args_with_named_or_implicit_strategy_returns_only_reque
     check_output("strategy settings", actual, expected)
 
 
-@pytest.mark.parametrize("source", ["inline", "file"])
-def test_text_generate_with_strategy_exports_requested_batches_and_sla(tmp_path, source):
-    options = ["--strategy", "tp=1", "--batch-sizes", "1,2"]
-    if source == "file":
-        config = tmp_path / "strategy.json"
-        config.write_text('{"strategies":[{"tp":1}]}', encoding="utf-8")
-        options = ["--strategy-file", str(config), "--num-queries", "1", "2"]
+@pytest.mark.parametrize(
+    "flags, expected",
+    [((), ["ttft", "itl"]), (("--prefill",), ["ttft"]), (("--decode",), ["itl"])],
+)
+def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(tmp_path, flags, expected):
     payload = run_report(
         tmp_path / "strategy.html",
-        *options,
-        "--input-length",
-        "16",
-        "--device",
-        "TEST_DEVICE",
-        "--ttft-limit",
-        "10000",
-        "--tpot-limit",
-        "50",
+        *"--strategy tp=1 --num-queries 1 2 --input-length 16 --ttft-limit 10000 --tpot-limit 50".split(),
+        *flags,
     )
+    check_output("reported phases", payload["metrics"], expected)
+    for point in payload["points"]:
+        actual = [key for key in ("ttft", "itl") if point[key + "_ms"] is not None]
+        check_output("measured phases", actual, expected)
     check_output("SLA (ms)", (payload["ttft_sla_ms"], payload["itl_sla_ms"]), (10000, 50))
     points = [(p["strategy_name"], p["batch_size"], p["error"]) for p in payload["points"]]
     check_output("strategy batches", points, [("TP1", 1, None), ("TP1", 2, None)])
+
+
+@pytest.mark.parametrize("flags", [("--prefill", "--decode"), ("--metrics", "itl"), ("--strategy-file", "a.yaml")])
+def test_text_generate_with_conflicting_or_removed_strategy_options_rejects_flags(flags):
+    result = run_cli_main(main, ["inference", "text-generate", MODEL, "--strategy", "tp=1", *flags])
+    check_output("CLI usage error", result.returncode, 2)
+    assert flags[0] in result.stderr, f"expected {flags[0]} in error, got {result.stderr!r}"
 
 
 def test_text_generate_with_duplicate_devices_exports_each_device_once_in_order(tmp_path):
     path = tmp_path / "multi.html"
     payload = run_report(
         path,
-        "--devices",
-        "TEST_DEVICE",
-        "ATLAS_950_486T_96G",
-        "--device",
-        "TEST_DEVICE",
-        "--input-length",
-        "16",
-        "--strategy",
-        "tp=1",
-        "--num-queries",
-        "2",
+        *"--devices TEST_DEVICE ATLAS_950_486T_96G --device TEST_DEVICE".split(),
+        *"--input-length 16 --strategy tp=1 --num-queries 2".split(),
     )
     expected = ["TEST_DEVICE", "ATLAS_950_486T_96G"]
     check_output("device order", payload["devices"], expected)
@@ -259,19 +248,8 @@ sys.exit(main())
             "inference",
             "text-generate",
             str(Path(MODEL).resolve()),
-            "--device",
-            "TEST_DEVICE",
-            "--num-hidden-layers-override",
-            "1",
-            "--num-queries",
-            "1",
-            "--query-length",
-            "1",
-            "--context-length",
-            "32",
-            "--decode",
-            "--html-file",
-            "decode.html",
+            *"--device TEST_DEVICE --num-hidden-layers-override 1 --num-queries 1".split(),
+            *"--query-length 1 --context-length 32 --decode --html-file decode.html".split(),
         ],
         cwd=tmp_path,
         capture_output=True,
