@@ -668,20 +668,6 @@ STRATEGY_SPEC = ModuleSpec(
             cli_help="Repeat to compare fixed strategies, e.g. tp=4,ep=2,mtp=2,accept=1.8. "
             "Name and device count are inferred when omitted. No search is performed.",
         ),
-        Param(
-            name="ttft-limit",
-            data_type="number",
-            cli_extra_flags=("ttft-sla-ms",),
-            cli_dest="ttft_sla_ms",
-            cli_help="TTFT limit in milliseconds.",
-        ),
-        Param(
-            name="tpot-limit",
-            data_type="number",
-            cli_extra_flags=("itl-sla-ms",),
-            cli_dest="itl_sla_ms",
-            cli_help="ITL/TPOT limit in milliseconds per token.",
-        ),
         PREFILL.override(cli_help="Only compare TTFT. Omit both phase flags to compare TTFT and ITL."),
         DECODE.override(cli_help="Only compare ITL. Mutually exclusive with --prefill."),
         Param(

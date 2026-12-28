@@ -777,6 +777,8 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
 
 To fix strategies and global batch sizes, use `text-generate --strategy` below. Multiple devices compare TTFT and ITL across profiles. A single device produces a [strategy report](msmodeling_tensor_cast_user_guide.md#compare-fixed-parallel-strategies).
 
+Latency limits apply to `throughput-optimizer` searches only. Omit them when comparing fixed strategies with `text-generate`.
+
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --device ATLAS_800_A2_280T_64G ATLAS_950_486T_96G \
@@ -784,8 +786,6 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --strategy tp=2 \
   --input-length 1024 \
   --num-queries 2 4 8 16 32 64 \
-  --ttft-limit 200 \
-  --tpot-limit 5 \
   --html-file strategies.html
 ```
 

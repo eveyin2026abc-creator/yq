@@ -106,6 +106,8 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
 
 Strategy comparisons run both phases by default. Use either `--prefill` for TTFT only or `--decode` for ITL only. Without `--strategy`, the default remains Prefill.
 
+Enter an optional SLA on the chart to highlight timeouts. TTFT (ms) and ITL (ms/token) retain separate values until reload. Clear the field to remove the highlight. This does not affect simulation.
+
 Open `strategies.html`. Select Prefill for time to first token (TTFT) or Decode for inter-token latency (ITL). Selecting a strategy filters both the chart and table. Switch the vertical axis to throughput per device to compare configurations at the same latency.
 
 - Decode output tokens per second per device equal `1000 × global batch / ITL_ms / device count`. Strategy ITL accounts for MTP acceptance. For multi-token steps without an accepted-token estimate, network reports show step rate only.

@@ -115,8 +115,6 @@ def _export(args, command, parser, strategies, html_only):
         quantize_linear=args.quantize_linear,
         performance_model=args.performance_model,
         num_hidden_layers=args.num_hidden_layers,
-        ttft_sla_ms=args.ttft_sla_ms,
-        itl_sla_ms=args.itl_sla_ms,
         command=command,
         metrics=["ttft"] if args.prefill else ["itl"] if args.decode else ["ttft", "itl"],
     )

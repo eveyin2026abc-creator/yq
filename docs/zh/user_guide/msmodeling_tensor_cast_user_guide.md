@@ -106,6 +106,8 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
 
 多策略模式默认同时运行两个阶段。仅看 TTFT 时加 `--prefill`，仅看 ITL 时加 `--decode`，两者互斥。未指定 `--strategy` 时仍默认运行 Prefill。
 
+在图表中填写 SLA 可标出超时区域。TTFT（ms）和 ITL（ms/token）各自保留输入值，清空即取消标注。阈值仅在当前页面生效，不影响仿真。
+
 打开 `strategies.html`，选择 Prefill 查看首 Token 时延（TTFT），选择 Decode 查看相邻输出 Token 的平均间隔（ITL）。点击右侧策略可同时筛选图表和明细表。将纵轴切换为单卡吞吐，可比较同一时延下的吞吐。
 
 - Decode 单卡输出吞吐为 `1000 × 全局批次 ÷ ITL（ms）÷ 卡数`。策略报告的 ITL 已考虑 MTP 平均产出。整网报告在多 Token 步缺少平均产出时只展示步速。

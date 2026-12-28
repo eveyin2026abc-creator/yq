@@ -32,6 +32,7 @@ from cli.registry.argparse_adapter import build_argparser
 from cli.registry.modules.text_generate import STRATEGY_SPEC
 from tests.helpers.cli_runner import run_cli_main
 
+PREFILL_BATCHES = tuple("--device TEST_DEVICE --prefill --query-length 16 --num-queries 1 2".split())
 MODEL = "tests/assets/model_config/qwen3_dense_0_6b"
 
 
@@ -101,12 +102,7 @@ def test_text_generate_with_invalid_report_options_exits_two_and_names_argument(
 def test_text_generate_with_batch_sweep_exports_phase_lengths_and_batches(tmp_path, phase, query, context):
     report = run_report(
         tmp_path / "trend.html",
-        *"--num-queries 1 2 --device TEST_DEVICE".split(),
-        "--" + phase,
-        "--query-length",
-        str(query),
-        "--context-length",
-        str(context),
+        *f"--num-queries 1 2 --device TEST_DEVICE --{phase} --query-length {query} --context-length {context}".split(),
     )
     check_output(
         "phase and lengths",
@@ -147,19 +143,30 @@ def test_strategies_from_args_with_named_or_implicit_strategy_returns_only_reque
 def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(tmp_path, flags, expected):
     payload = run_report(
         tmp_path / "strategy.html",
-        *"--strategy tp=1 --num-queries 1 2 --input-length 16 --ttft-limit 10000 --tpot-limit 50".split(),
+        *"--strategy tp=1 --num-queries 1 2 --input-length 16".split(),
         *flags,
     )
     check_output("reported phases", payload["metrics"], expected)
     for point in payload["points"]:
         actual = [key for key in ("ttft", "itl") if point[key + "_ms"] is not None]
         check_output("measured phases", actual, expected)
-    check_output("SLA (ms)", (payload["ttft_sla_ms"], payload["itl_sla_ms"]), (10000, 50))
+    check_output("no SLA", (payload["ttft_sla_ms"], payload["itl_sla_ms"]), (None, None))
     points = [(p["strategy_name"], p["batch_size"], p["error"]) for p in payload["points"]]
     check_output("strategy batches", points, [("TP1", 1, None), ("TP1", 2, None)])
 
 
-@pytest.mark.parametrize("flags", [("--prefill", "--decode"), ("--metrics", "itl"), ("--strategy-file", "a.yaml")])
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--prefill", "--decode"),
+        ("--metrics", "itl"),
+        ("--strategy-file", "a.yaml"),
+        ("--ttft-limit", "200"),
+        ("--tpot-limit", "12"),
+        ("--ttft-sla-ms", "200"),
+        ("--itl-sla-ms", "12"),
+    ],
+)
 def test_text_generate_with_conflicting_or_removed_strategy_options_rejects_flags(flags):
     result = run_cli_main(main, ["inference", "text-generate", MODEL, "--strategy", "tp=1", *flags])
     check_output("CLI usage error", result.returncode, 2)
@@ -182,14 +189,7 @@ def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_p
 
     run_report(
         tmp_path / "report.html",
-        "--device",
-        "TEST_DEVICE",
-        "--prefill",
-        "--query-length",
-        "16",
-        "--num-queries",
-        "1",
-        "2",
+        *PREFILL_BATCHES,
         "--export-op-efficiency",
         str(tmp_path / "ops.xlsx"),
     )
@@ -209,14 +209,7 @@ def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_p
 def test_text_generate_with_sweep_exports_one_trace_per_batch(tmp_path):
     run_report(
         tmp_path / "report.html",
-        "--device",
-        "TEST_DEVICE",
-        "--prefill",
-        "--query-length",
-        "16",
-        "--num-queries",
-        "1",
-        "2",
+        *PREFILL_BATCHES,
         "--chrome-trace-file",
         str(tmp_path / "trace.json"),
     )

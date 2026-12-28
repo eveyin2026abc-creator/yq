@@ -779,6 +779,8 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
 
 若要固定策略和全局批次，改用下例的 `text-generate --strategy`。指定多个设备可比较各设备的 TTFT 和 ITL，指定一个设备则生成[多策略报告](msmodeling_tensor_cast_user_guide.md#对比指定的并行策略)。
 
+时延上限仅用于 `throughput-optimizer` 搜索。用 `text-generate` 对比固定策略时，无需设置时延上限。
+
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --device ATLAS_800_A2_280T_64G ATLAS_950_486T_96G \
@@ -786,8 +788,6 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --strategy tp=2 \
   --input-length 1024 \
   --num-queries 2 4 8 16 32 64 \
-  --ttft-limit 200 \
-  --tpot-limit 5 \
   --html-file strategies.html
 ```
 

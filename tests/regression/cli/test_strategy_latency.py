@@ -303,8 +303,6 @@ def test_strategy_export_with_two_inline_strategies(monkeypatch, tmp_path):
         quantize_linear="DISABLED",
         performance_model="analytic",
         num_hidden_layers=1,
-        ttft_sla_ms=None,
-        itl_sla_ms=None,
         prefill=False,
         decode=False,
         output=str(output),

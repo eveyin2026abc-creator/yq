@@ -350,6 +350,7 @@ _CHART_SCRIPT = r"""
  const $=id=>document.getElementById(id);
  const report=JSON.parse($("report-data").textContent), original="<!doctype html>"+document.documentElement.outerHTML;
  const {strategies,batch_sizes:batches,points}=report;
+ const limits={ttft:report.ttft_sla_ms,itl:report.itl_sla_ms},input=$("sla");
  const filters=[...document.querySelectorAll(".strategy-filter")];
  const xSel=$("metric-x"),ySel=$("metric-y"),svg=$("plot"),details=$("matrix").querySelector("details");
  const fmt=(v,d=3)=>v.toLocaleString("en-US",{maximumFractionDigits:d});
@@ -369,6 +370,8 @@ _CHART_SCRIPT = r"""
  function option(el,key,label){el.add(new Option(label,key))}
  function choosePhase(key){
   phase=key;
+  input.value=limits[key]??"";
+  $("sla-unit").textContent=key==="ttft"?"ms":"ms/token";
   const pre=key==="ttft",name=pre?"TTFT (ms)":"ITL (ms/token)",kind=pre?"输入":"输出";
   buttons(".metric-tab").forEach(b=>activate(b,b.dataset.metric===key));
   xSel.replaceChildren();ySel.replaceChildren();
@@ -418,14 +421,16 @@ _CHART_SCRIPT = r"""
   const pre=phase==="ttft",byBatch=xSel.value==="batch",byTime=xSel.value==="time";
   const e2e=xSel.value==="e2e",cost=ySel.value==="cost",lat=ySel.value==="time";
   const length=$("length").valueAsNumber,price=$("price").valueAsNumber;
-  const sla=pre?report.ttft_sla_ms:report.itl_sla_ms;
+  const sla=input.valueAsNumber;
   const boundary=positive(sla)&&(byTime||lat);
   const frontier=!byBatch&&!lat;
   $("best").parentElement.hidden=!frontier;
   $("length").parentElement.hidden=!e2e;
   $("price").parentElement.hidden=!cost;
   $("extent").parentElement.hidden=!boundary;
-  $("limit").textContent=positive(sla)?"SLA ≤ "+fmt(sla)+(pre?" ms":" ms/token"):"";
+  const invalid=input.validity.badInput||input.value!==""&&!positive(sla);
+  input.setAttribute("aria-invalid",invalid);
+  $("limit").textContent=invalid?"请输入正数或留空":"";
   const X=xSel.selectedOptions[0].text,Y=ySel.selectedOptions[0].text;
   const time=pre?"TTFT":"ITL";
   const desc=e2e?"端到端速度含首 Token 等待时间，按同一策略和 Batch 的 TTFT、ITL 估算。":
@@ -497,7 +502,7 @@ _CHART_SCRIPT = r"""
    const a=byTime?x(sla):left,b=lat?y(sla):bottom;
    mark("rect",{class:"sla-timeout-region",x:a,y:top,width:right-a,height:b-top,fill:"#b42318",opacity:.07});
    mark("line",{x1:a,y1:byTime?top:b,x2:byTime?a:right,y2:b,stroke:"#c23c36","stroke-dasharray":"5 4"});
-   mark("text",{class:"sla-label",x:right,y:Math.max(top-5,b-6),"text-anchor":"end"},"SLA "+fmt(sla)+" ms")
+   mark("text",{class:"sla-label",x:right,y:Math.max(top-5,b-6),"text-anchor":"end"},"SLA "+sla+" "+$("sla-unit").textContent)
   }
   const ends=[];
   for(const {g,list} of series){
@@ -556,6 +561,7 @@ _CHART_SCRIPT = r"""
   draw()
  };
  ySel.onchange=$("extent").onchange=$("lines").onchange=$("best").onchange=draw;
+ input.oninput=()=>{limits[phase]=input.value;draw()};
  $("length").oninput=$("price").oninput=draw;
  $("download").onclick=()=>{
   const a=document.createElement("a");
@@ -603,12 +609,14 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
 <div class='metric-bar'>
 <label class='metric-x'>横轴 <select id='metric-x'></select></label>
 <label class='metric-x'>纵轴 <select id='metric-y'></select></label>
+<label class='e2e-output'>SLA ≤ <input id='sla' type='number' min='0' step='any' placeholder='选填'
+ aria-describedby='limit'><span id='sla-unit'></span></label>
 <label class='e2e-output' hidden>假设输出 <input id='length' type='number' min='1' step='1' value='1024'> Token</label>
 <label class='e2e-output' hidden>美元 / 卡时 <input id='price' type='number' min='0' step='any' placeholder='填写成本'></label>
 </div>
 <div class='switches'><label><input type='checkbox' id='lines' checked>显示连线</label>
 <label hidden><input type='checkbox' id='best' checked>只看最优点</label>
-<label hidden><input type='checkbox' id='extent'>显示完整 SLA 范围</label><span id='limit'></span></div>
+<label hidden><input type='checkbox' id='extent' checked>显示完整 SLA 范围</label><span id='limit' role='status'></span></div>
 </div>
 <div id='workspace' class='layout'>
 <div class='charts'><div id='chart-view' class='metric-panel'><p id='guide'></p>
