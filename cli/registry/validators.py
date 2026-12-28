@@ -1125,6 +1125,8 @@ def text_generate_batch_report(params: dict[str, Any], provided: set[str] | None
     sizes = params.get("num-queries")
     sizes = sizes if isinstance(sizes, list) else [sizes] if sizes is not None else []
     html_file = params.get("html-file")
+    if len(sizes) == 1:
+        params["num-queries"] = sizes[0]
     if len(sizes) > 1 and not html_file and "html-file" not in (provided or ()):
         return "--num-queries has more than one batch; pass --html-file"
     return html_output_path(html_file)
