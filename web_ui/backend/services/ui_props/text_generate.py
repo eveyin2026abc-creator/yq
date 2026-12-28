@@ -82,10 +82,10 @@ OPTION_SOURCE_REGISTRY = {
 
 VALIDATOR_UI = {
     "textGenerateBatchReport": {
-        "fields": ["num-queries", "html-file", "html-port"],
+        "fields": ["num-queries", "html-file"],
         "message": I18nText(
-            "扫描多个批次或指定预览端口时，请提供以 .html 结尾的报告路径",
-            "Provide an .html report path for multiple batch sizes or a preview port",
+            "扫描多个批次时，请提供以 .html 结尾的报告路径",
+            "Provide an .html report path for multiple batch sizes",
         ),
     },
     "linearQuantMma": {
@@ -503,8 +503,6 @@ UI: dict[str, UIFieldProps] = {
         control="switch",
     ),
     "html-file": UIFieldProps(hidden=True),
-    "html-port": UIFieldProps(hidden=True),
-    "html-bind": UIFieldProps(hidden=True),
     "dump-op-bound-results": UIFieldProps(
         label=I18nText("显示算子瓶颈分析", "Show Operator Bound Analysis"),
         tooltip=I18nText(

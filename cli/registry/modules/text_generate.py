@@ -211,29 +211,6 @@ HTML_FILE = Param(
     ),
 )
 
-HTML_PORT = Param(
-    name="html-port",
-    data_type="integer",
-    default=None,
-    min=1,
-    max=65535,
-    group="Debug",
-    cli_metavar="<PORT>",
-    cli_help=(
-        "After writing --html-file, serve that file's directory on this port until interrupted. "
-        "Requires --html-file. Bind address defaults to 127.0.0.1."
-    ),
-)
-
-HTML_BIND = Param(
-    name="html-bind",
-    data_type="string",
-    default="127.0.0.1",
-    group="Debug",
-    cli_metavar="<ADDR>",
-    cli_help="Listen address for --html-port. Use loopback for private reports. [default: 127.0.0.1]",
-)
-
 NUM_HIDDEN_LAYERS_OVERRIDE = Param(
     name="num-hidden-layers-override",
     data_type="integer",
@@ -530,14 +507,14 @@ SPEC = ModuleSpec(
         "# Latency and bound trend across batch sizes\n"
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 1 2 4 8 "
         "--query-length 1 --context-length 4096 --decode --device TEST_DEVICE "
-        "--dump-op-bound-results --html-file latency-trend.html --html-port 8771\n"
+        "--dump-op-bound-results --html-file latency-trend.html\n"
         "# Compare fixed strategies (or use --strategy-file for JSON/YAML)\n"
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --input-length 1024 "
         "--strategy tp=1 --strategy tp=2 --metrics ttft,itl --html-file strategies.html"
     ),
     cli_output_help=(
         "Metrics table on stdout. Optional chrome trace via --chrome-trace-file. "
-        "Optional HTML latency trend via --html-file. Optional local preview via --html-port."
+        "Optional HTML latency trend via --html-file."
     ),
     log_options=True,
     requires_model_id=True,
@@ -581,8 +558,6 @@ SPEC = ModuleSpec(
         DUMP_INPUT_SHAPES,
         DUMP_OP_BOUND_RESULTS,
         HTML_FILE,
-        HTML_PORT,
-        HTML_BIND,
         S.CHROME_TRACE,
         NUM_HIDDEN_LAYERS_OVERRIDE,
         # Parallelism Options

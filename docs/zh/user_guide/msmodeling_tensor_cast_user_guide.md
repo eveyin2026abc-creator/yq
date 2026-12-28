@@ -110,7 +110,7 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
 - Prefill 单卡输入吞吐为 `全局批次 × 输入长度 ÷ 执行秒数 ÷ 卡数`，策略报告使用模型侧 TTFT。吞吐估算不含服务排队开销。选择每美元 Token 数时，在页面输入每卡每小时的美元成本。
 - 同一策略和批次同时有 TTFT 和 ITL 时，可选择 E2E Normalized Interactivity。它将首 Token 等待计入单用户速度，按 `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)` 估算，输出长度 L 默认为 1024，可在图中调整。
 
-双击 HTML 即可离线查看。如需在运行命令的机器上预览整网报告，可加 `--html-port 8771`。服务默认仅监听本机，只提供该报告的副本。
+命令写完报告后即退出。用浏览器直接打开 HTML，无需启动服务。
 
 #### 使用 JSON 配置逐权重量化
 

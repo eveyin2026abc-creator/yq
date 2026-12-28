@@ -313,7 +313,6 @@ def test_batch_and_strategy_validation():
     assert validators.text_generate_batch_report(params) is None
     assert ".html" in validators.html_output_path("out.json")
     assert "--html-file" in validators.text_generate_batch_report({"num-queries": [1, 2]})
-    assert "--html-port" in validators.text_generate_batch_report({"html-port": 8000})
     for invalid in ("", "2,0", "invalid", None, 1, [2]):
         assert validators.strategy_report({"strategy": ["tp=1"], "batch-sizes": invalid})
     with pytest.raises(ValueError, match="num_devices"):

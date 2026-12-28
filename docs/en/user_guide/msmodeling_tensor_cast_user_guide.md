@@ -110,7 +110,7 @@ Open `strategies.html`. Select Prefill for time to first token (TTFT) or Decode 
 - Prefill input tokens per second per device equal `global batch × input length / execution seconds / device count`. Strategy reports use model-side TTFT. Estimates exclude service queuing. For tokens per dollar, enter the hourly cost in USD per device.
 - For paired TTFT and ITL samples at the same batch and strategy, choose E2E Normalized Interactivity to include the wait for the first token. Estimated per-user speed is `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)`. Adjust the assumed output length L on the chart. It defaults to 1,024 tokens.
 
-Open the HTML file directly for offline use. To preview the network report on the machine running the command, add `--html-port 8771`. The server listens on localhost by default and serves only a copy of the report.
+The command exits after writing the report. Open the HTML directly in a browser. No server is required.
 
 #### Configure per-weight quantization with JSON
 

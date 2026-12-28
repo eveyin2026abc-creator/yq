@@ -137,40 +137,6 @@ def _scoped_output_path(path: str | None, batch_size: int, multiple: bool) -> st
     return str(file.with_name(f"{file.stem}.batch{batch_size}{file.suffix}"))
 
 
-def _html_server(directory, host: str, port: int):
-    """Serve one report directory. The caller decides how long it stays up."""
-    from functools import partial
-    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-
-    handler = partial(SimpleHTTPRequestHandler, directory=str(directory))
-    try:
-        return ThreadingHTTPServer((host, int(port)), handler)
-    except OSError as exc:
-        raise SystemExit(f"Cannot listen on {host}:{port}: {exc}") from exc
-
-
-def _serve_html_directory(directory, host: str, port: int, filename: str) -> None:
-    """Preview a snapshot of the HTML without exposing sibling files."""
-    from pathlib import Path
-    from tempfile import TemporaryDirectory
-    from urllib.parse import quote
-
-    if host not in ("localhost", "127.0.0.1", "::1"):
-        print("Warning: other hosts may be able to read this report.")
-    with TemporaryDirectory() as root:
-        (Path(root) / filename).write_bytes((Path(directory) / filename).read_bytes())
-        httpd = _html_server(root, host, port)
-        bound_port = httpd.server_address[1]
-        shown_host = host if host != "0.0.0.0" else "localhost"
-        try:
-            print(f"Serving {filename} at http://{shown_host}:{bound_port}/{quote(filename)}")
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            print("Stopped HTML server")
-        finally:
-            httpd.server_close()
-
-
 def _export_empirical_metrics(model_runner, path: str | None) -> None:
     """Write the existing profiling metrics JSON. An empty path exports nothing."""
     if not path:
@@ -438,9 +404,7 @@ def main():
                 after_batch=outputs.after_batch,
             )
         report.command = command
-        html_path = emit_report(report, html_file, build_argparser(_CLI_SPEC))
-        if getattr(args, "html_port", None):
-            _serve_html_directory(html_path.parent, args.html_bind, args.html_port, html_path.name)
+        emit_report(report, html_file, build_argparser(_CLI_SPEC))
         return 0
 
     logger.info("Running inference...")

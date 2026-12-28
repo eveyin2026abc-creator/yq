@@ -1147,6 +1147,4 @@ def text_generate_batch_report(params: dict[str, Any]) -> str | None:
     html_file = params.get("html-file")
     if len(sizes) > 1 and not html_file:
         return "--num-queries has more than one batch; pass --html-file FILE"
-    if params.get("html-port") and not html_file:
-        return "--html-port requires --html-file"
     return html_output_path(html_file)
