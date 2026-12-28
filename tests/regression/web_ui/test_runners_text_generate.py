@@ -97,7 +97,8 @@ def test_execute_with_comma_separated_batches_returns_one_integer_batch_per_case
         "quantize-attention-action": "DISABLED",
     }
     records, _ = execute(params)
-    assert [row["config"]["num_queries"] for row in records] == [1, 4, 8], records
+    actual = [row["config"]["num_queries"] for row in records]
+    assert actual == [1, 4, 8], f"expected batches [1, 4, 8], got {actual!r}"
 
 
 class TestExpandCases:

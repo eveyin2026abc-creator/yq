@@ -35,6 +35,10 @@ from tests.helpers.cli_runner import run_cli_main
 MODEL = "tests/assets/model_config/qwen3_dense_0_6b"
 
 
+def check_output(field, actual, expected):
+    assert actual == expected, f"{field}: expected {expected!r}, got {actual!r}"
+
+
 def run_report(path, *options):
     argv = [
         "inference",
@@ -50,7 +54,8 @@ def run_report(path, *options):
     before = sibling.read_bytes() if sibling.exists() else None
     result = run_cli_main(main, argv, prog="msmodeling")
     assert result.returncode == 0, f"expected CLI exit 0, got {result.returncode}: {result.stderr}"
-    assert (sibling.read_bytes() if sibling.exists() else None) == before
+    after = sibling.read_bytes() if sibling.exists() else None
+    assert after == before, f"{sibling}: expected {before!r}, got {after!r}"
     html = path.read_text(encoding="utf-8")
     match = re.search(r"""id=["']report-data["']>(.*?)</script>""", html, re.DOTALL)
     assert match is not None, f"expected embedded report-data in {path}, got {html[:120]!r}"
@@ -67,7 +72,7 @@ def run_report(path, *options):
 )
 def test_arg_parse_with_model_before_or_after_batches_preserves_model_and_batch_order(model_args):
     args = text_generate.arg_parse(["--query-length", "1", *model_args, "--html-file", "report.html"])
-    assert (args.model_id, args.num_query_sweep) == ("MODEL", [1, 2])
+    check_output("model and batches", (args.model_id, args.num_query_sweep), ("MODEL", [1, 2]))
 
 
 @pytest.mark.parametrize(
@@ -84,7 +89,9 @@ def test_arg_parse_with_model_before_or_after_batches_preserves_model_and_batch_
 def test_text_generate_with_invalid_report_options_exits_two_and_names_argument(options, message):
     result = run_cli_main(main, ["inference", "text-generate", MODEL, "--query-length", "1", *options])
     assert result.returncode == 2, f"expected usage error 2, got {result.returncode}: {result.stderr}"
-    assert message in result.stderr.splitlines()[-1], f"expected {message} in CLI error, got {result.stderr!r}"
+    assert message in result.stderr.rstrip().rpartition("\n")[2], (
+        f"expected {message} in CLI error, got {result.stderr!r}"
+    )
 
 
 @pytest.mark.parametrize(("phase", "query", "context"), [("prefill", 16, 0), ("decode", 1, 64)])
@@ -102,13 +109,21 @@ def test_text_generate_with_batch_sweep_exports_phase_lengths_and_batches(tmp_pa
         "--context-length",
         str(context),
     )
-    assert (report["phase"], report["query_length"], report["context_length"]) == (phase, query, context)
-    assert [point["batch_size"] for point in report["points"]] == [1, 2]
+    check_output(
+        "phase and lengths",
+        (report["phase"], report["query_length"], report["context_length"]),
+        (phase, query, context),
+    )
+    check_output("batch order", [point["batch_size"] for point in report["points"]], [1, 2])
 
 
 def test_arg_parse_with_single_batch_keeps_scalar_and_disables_export_by_default():
     args = text_generate.arg_parse([MODEL, "--num-queries", "4", "--query-length", "8"])
-    assert (args.num_queries, args.num_query_sweep, args.html_file, args.html_port) == (4, [4], None, None)
+    check_output(
+        "single batch defaults",
+        (args.num_queries, args.num_query_sweep, args.html_file, args.html_port),
+        (4, [4], None, None),
+    )
 
 
 @pytest.mark.parametrize(
@@ -122,7 +137,8 @@ def test_arg_parse_with_single_batch_keeps_scalar_and_disables_export_by_default
 def test_strategies_from_args_with_named_or_implicit_strategy_returns_only_requested_configs(options, expected):
     args = build_argparser(STRATEGY_SPEC).parse_args([MODEL, *options])
     specs = strategies_from_args(args)
-    assert [(s.name, s.num_devices, s.num_mtp_tokens, s.acceptance_length) for s in specs] == expected
+    actual = [(s.name, s.num_devices, s.num_mtp_tokens, s.acceptance_length) for s in specs]
+    check_output("strategy settings", actual, expected)
 
 
 @pytest.mark.parametrize("source", ["inline", "file"])
@@ -144,11 +160,9 @@ def test_text_generate_with_strategy_exports_requested_batches_and_sla(tmp_path,
         "--tpot-limit",
         "50",
     )
-    assert (payload["ttft_sla_ms"], payload["itl_sla_ms"]) == (10000, 50)
-    assert [(p["strategy_name"], p["batch_size"], p["error"]) for p in payload["points"]] == [
-        ("TP1", 1, None),
-        ("TP1", 2, None),
-    ]
+    check_output("SLA (ms)", (payload["ttft_sla_ms"], payload["itl_sla_ms"]), (10000, 50))
+    points = [(p["strategy_name"], p["batch_size"], p["error"]) for p in payload["points"]]
+    check_output("strategy batches", points, [("TP1", 1, None), ("TP1", 2, None)])
 
 
 def test_text_generate_with_duplicate_devices_exports_each_device_once_in_order(tmp_path):
@@ -168,7 +182,7 @@ def test_text_generate_with_duplicate_devices_exports_each_device_once_in_order(
         "2",
     )
     expected = ["TEST_DEVICE", "ATLAS_950_486T_96G"]
-    assert payload["devices"] == expected
+    check_output("device order", payload["devices"], expected)
 
 
 def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_path):
@@ -187,13 +201,13 @@ def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_p
         "--export-op-efficiency",
         str(tmp_path / "ops.xlsx"),
     )
-    assert sorted(p.name for p in tmp_path.glob("*.xlsx")) == ["ops.batch1.xlsx", "ops.batch2.xlsx"]
+    check_output("workbooks", sorted(p.name for p in tmp_path.glob("*.xlsx")), ["ops.batch1.xlsx", "ops.batch2.xlsx"])
     for batch in (1, 2):
         workbook = load_workbook(tmp_path / f"ops.batch{batch}.xlsx", read_only=True)
         try:
             rows = iter(workbook["全量算子"].values)
             header = next(rows)
-            assert header[5:8] == ("Duration(us)", "Input Shapes", "Output Shapes")
+            check_output(f"batch {batch} columns", header[5:8], ("Duration(us)", "Input Shapes", "Output Shapes"))
             durations = [row[5] for row in rows]
             assert sum(durations) > 0, f"batch {batch}: expected positive total duration, got {sum(durations)}"
         finally:
@@ -214,7 +228,9 @@ def test_text_generate_with_sweep_exports_one_trace_per_batch(tmp_path):
         "--chrome-trace-file",
         str(tmp_path / "trace.json"),
     )
-    assert sorted(path.name for path in tmp_path.glob("trace*.json")) == ["trace.batch1.json", "trace.batch2.json"]
+    check_output(
+        "traces", sorted(p.name for p in tmp_path.glob("trace*.json")), ["trace.batch1.json", "trace.batch2.json"]
+    )
 
 
 def test_text_generate_preview_serves_only_requested_html_over_http(tmp_path, monkeypatch):
@@ -252,7 +268,9 @@ def test_text_generate_preview_serves_only_requested_html_over_http(tmp_path, mo
     run_report(
         page, "--device", "TEST_DEVICE", "--prefill", "--query-length", "8", "--num-queries", "1", "--html-port", "8771"
     )
-    assert responses == {"report": page.read_bytes(), "private": 404}
+    check_output("private file HTTP status", responses["private"], 404)
+    expected = page.read_bytes()
+    assert responses["report"] == expected, f"expected HTML {expected[:80]!r}, got {responses['report'][:80]!r}"
 
 
 def test_wheel_outside_source_tree_generates_decode_report(tmp_path, monkeypatch):
@@ -299,4 +317,5 @@ sys.exit(main())
         check=False,
     )
     assert result.returncode == 0, f"expected exit 0, got {result.returncode}: {result.stderr}"
-    assert "整网执行时延" in (tmp_path / "decode.html").read_text(encoding="utf-8")
+    html = (tmp_path / "decode.html").read_text(encoding="utf-8")
+    assert "整网执行时延" in html, f"expected 整网执行时延 in wheel output, got {html[:160]!r}"
