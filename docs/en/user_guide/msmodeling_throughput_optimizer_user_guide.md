@@ -753,7 +753,7 @@ For PD Disaggregation and PD Ratio modes, the cross-hardware summary tables cont
 
 #### Multi-device HTML scatter plots
 
-Pass multiple profiles to `--device` and specify an `--html-file` path. The optimizer writes a standalone HTML report. Color identifies the device and marker shape identifies the parallel strategy. Switch axes, filter series, or select a point or table row to inspect a sample. By default, lines connect valid points for each device and strategy in ascending order of the selected horizontal axis. Clear “显示连线” to show only the points.
+Run the example from the repository root to search two hardware profiles with the same device count and latency limits. Set the path with `--html-file` and open `multi-device.html` offline. No companion JSON is required.
 
 ```bash
 msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_0_6b \
@@ -771,9 +771,11 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
   --html-file multi-device.html
 ```
 
-The chart uses the optimizer's returned samples and excludes out-of-memory results. Search may skip candidates or stop early. The chart does not fill gaps. Prefill reports input throughput and TTFT. Decode reports output throughput and TPOT. Capacity planning with `--target-qps` does not support this export.
+- **Read the axes**. Prefill compares TTFT with input throughput. Decode compares time per output token (TPOT) with output throughput. Color identifies the device and marker shape identifies the strategy. Select a point or table row to inspect it.
+- **Lines**. Each line connects valid samples for one device and strategy in ascending order of the selected horizontal axis. Clear “显示连线” to show only the points.
+- **Missing points**. Only returned samples that fit in memory appear. The optimizer can skip candidates or stop early. Capacity planning with `--target-qps` is incompatible with `--html-file`.
 
-For fixed strategies and global batches, use `text-generate` with `--strategy`. The following example compares TTFT and ITL across profiles in line or scatter view. A single profile keeps the original strategy report.
+To fix strategies and global batch sizes, use `text-generate --strategy` below. Multiple devices compare TTFT and ITL across profiles. A single device produces a [strategy report](msmodeling_tensor_cast_user_guide.md#compare-fixed-parallel-strategies).
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \

@@ -70,29 +70,47 @@ python -m cli.inference.text_generate Qwen/Qwen3-32B --num-queries 10 --query-le
 
 For MoE models, you can use `--quantize-non-expert-linear-action` to specify an independent quantization scheme for attention projections, dense MLPs, and shared experts. Routed experts still use `--quantize-linear-action`.
 
-#### Compare latency across batch sizes
+#### Generate an offline HTML report
 
-Pass multiple batch sizes to `--num-queries` and set the report path with `--html-file`. The following command compares two decode batches on the same model.
+Use the network report to see how latency changes with batch size. Use the strategy report to compare specific parallel configurations. To search for configurations across hardware profiles, see [multi-device throughput](msmodeling_throughput_optimizer_user_guide.md#multi-device-html-scatter-plots).
+
+Run the examples from the repository root. Choose any output path ending in `.html` after `--html-file`. All chart data is embedded, so you only need to share the HTML file. The option writes no companion JSON and leaves explicit exports such as traces unchanged.
+
+##### Inspect network and operator latency
+
+`--num-queries 1 2 4 8` simulates four separate batches of 1, 2, 4, and 8 concurrent requests. Multiple values require `--html-file`. For a single batch it is optional.
 
 ```bash
-msmodeling inference text-generate Qwen/Qwen3-32B \
-  --num-queries 1 2 --query-length 1 --context-length 4096 \
-  --decode --device TEST_DEVICE --html-file decode.html
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
+  --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
+  --decode --device TEST_DEVICE --dump-op-bound-results \
+  --html-file decode.html
 ```
 
-Open `decode.html` offline to inspect network and operator latencies. The data is embedded in the HTML. For a single batch, `--html-file` is optional. To compare fixed parallel strategies, repeat `--strategy` as shown in the [multi-device example](msmodeling_throughput_optimizer_user_guide.md).
+Open `decode.html` to inspect the results.
 
-The `--html-port` preview serves only a copy of the current HTML report. It listens on localhost by default. Use other bind addresses only on trusted networks.
+1. **Throughput and latency**. The first chart compares per-user speed and per-device throughput. Clear the optimal-point filter to show all valid points. It excludes out-of-memory (OOM) samples and samples without latency.
+2. **Network latency**. The horizontal axis shows batch size and the vertical axis shows scheduled device execution time in milliseconds. Select a point to inspect the bottleneck and available memory. Red shading indicates OOM.
+3. **Key operators**. Each line shows the mean duration per call for one operator and input shape group. Select a group on the right to isolate it. A single point means the group appeared at only one batch size. Call count is separate.
 
-The first plot in the network report compares per-user speed and estimated per-device throughput. Select a batch or strategy on the right. Clear the optimal-point filter to see all valid samples. The frontier excludes out-of-memory and missing results while retaining them in the original report.
+##### Compare fixed parallel strategies
 
-- For Decode, divide 1,000 by ITL in milliseconds for tokens per second per user, then multiply by the global batch and divide by device count. Strategy ITL already includes MTP acceptance. Multi-token network reports without an accepted-token estimate display steps instead.
-- For Prefill, divide batch times input length by execution time in seconds and device count. Strategy reports use model-side TTFT.
-- For tokens per dollar, enter the cost in USD per device-hour on the page. The price is temporary. These estimates use model execution times and exclude service queuing and scheduling overhead.
+Supply one `--strategy` per configuration. This example compares TP1 and TP2 at the same global batch sizes. Decode context parallelism (DCP) reuses TP devices. Its size must divide the TP size. The default of 1 disables DCP.
 
-The strategy report combines both phases in one chart. Prefill shows TTFT by global batch by default. Decode shows ITL. Switch the vertical axis to throughput per device or select latency on the horizontal axis to compare throughput at different latencies. Selecting a strategy filters both the chart and table.
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
+  --num-queries 1 2 4 8 --input-length 1024 --metrics ttft,itl \
+  --strategy tp=1 --strategy tp=2 --device TEST_DEVICE \
+  --html-file strategies.html
+```
 
-For paired TTFT and ITL samples at the same batch and strategy, choose E2E Normalized Interactivity to include the wait for the first token. Estimated per-user speed is `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)`. Adjust the assumed output length L on the chart. It defaults to 1,024 tokens.
+Open `strategies.html`. Select Prefill for time to first token (TTFT) or Decode for inter-token latency (ITL). Selecting a strategy filters both the chart and table. Switch the vertical axis to throughput per device to compare configurations at the same latency.
+
+- Decode output tokens per second per device equal `1000 × global batch / ITL_ms / device count`. Strategy ITL accounts for MTP acceptance. For multi-token steps without an accepted-token estimate, network reports show step rate only.
+- Prefill input tokens per second per device equal `global batch × input length / execution seconds / device count`. Strategy reports use model-side TTFT. Estimates exclude service queuing. For tokens per dollar, enter the hourly cost in USD per device.
+- For paired TTFT and ITL samples at the same batch and strategy, choose E2E Normalized Interactivity to include the wait for the first token. Estimated per-user speed is `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)`. Adjust the assumed output length L on the chart. It defaults to 1,024 tokens.
+
+Open the HTML file directly for offline use. To preview the network report on the machine running the command, add `--html-port 8771`. The server listens on localhost by default and serves only a copy of the report.
 
 #### Configure per-weight quantization with JSON
 

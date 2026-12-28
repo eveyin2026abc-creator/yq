@@ -70,29 +70,47 @@ python -m cli.inference.text_generate Qwen/Qwen3-32B --num-queries 10 --query-le
 
 MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影、dense MLP 和 shared experts 指定独立量化方式；routing experts 仍使用 `--quantize-linear-action`。
 
-#### 按批次生成时延报告
+#### 生成离线 HTML 报告
 
-用 `--num-queries` 指定多个批次大小，并用 `--html-file` 指定报告路径。以下命令在同一模型上对比两个 Decode 批次。
+想看一个模型随并发变化的时延，使用整网报告。想比较指定的并行方案，使用多策略报告。想让优化器搜索配置并比较硬件，参见[多设备吞吐对比](msmodeling_throughput_optimizer_user_guide.md#多设备-html-散点图)。
+
+在仓库根目录运行以下示例。`--html-file` 后的路径和文件名可自定，扩展名为 `.html`。图表数据已内嵌，只需分享这一个文件。该选项不会额外写入同名 JSON，也不改变显式指定的 Trace 等导出。
+
+##### 查看整网和算子时延
+
+`--num-queries 1 2 4 8` 表示分别模拟 1、2、4、8 个并发请求。传入多个值时必须指定 `--html-file`。只模拟一个批次时可省略。
 
 ```bash
-msmodeling inference text-generate Qwen/Qwen3-32B \
-  --num-queries 1 2 --query-length 1 --context-length 4096 \
-  --decode --device TEST_DEVICE --html-file decode.html
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
+  --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
+  --decode --device TEST_DEVICE --dump-op-bound-results \
+  --html-file decode.html
 ```
 
-运行后可离线打开 `decode.html` 查看整网时延和算子明细，数据已内嵌在 HTML 中。单个批次可以省略 `--html-file`。如需对比多种并行策略，可在同一命令中重复指定 `--strategy`，详见[多设备对比示例](msmodeling_throughput_optimizer_user_guide.md)。
+打开 `decode.html`，按以下顺序查看结果。
 
-使用 `--html-port` 预览时，服务仅提供当前 HTML 的副本。默认监听本机，请仅在可信网络中使用其他监听地址。
+1. **吞吐与时延**。首图对比单用户速度和单卡吞吐。取消“只看最优点”可显示全部有效点。显存不足（OOM）或缺少时延的点不参与比较。
+2. **整网时延**。横轴为批次大小，纵轴为调度后的设备执行时间（ms）。点击圆点查看瓶颈和剩余显存，红色区域表示显存不足。
+3. **关键算子**。每条线表示同一算子、同一输入形状分组的单次平均耗时。点击右侧算子可单独查看。只有一个点表示该分组只出现在一个批次，调用次数另计。
 
-整网时延报告的首图展示单用户速度与单卡吞吐。用右侧列表查看 Batch 读数或单独查看一条策略。默认按每条曲线筛选最优点，去掉“只看最优点”的勾选即可查看全部有效点。显存不足或缺少时延的点不参与比较，原时延图及明细仍保留。
+##### 对比指定的并行策略
 
-- Decode 按 1,000 除以 ITL（毫秒）计算单用户生成速度，再乘全局 Batch 并除以卡数，得到等效单卡输出吞吐。多策略 ITL 已计入 MTP 的平均产出。多 Token 的整网报告若缺少平均产出，只展示执行步数。
-- Prefill 按 Batch × 输入长度 ÷ 执行秒数 ÷ 卡数折算单卡输入吞吐。多策略报告用模型侧 TTFT 作为执行时间。
-- 纵轴切换至每美元 Token 后，输入每卡每小时成本（美元）即可换算。价格仅用于当前页面。所有指标均由指定批次的模型时延折算，未包含服务排队和调度开销。
+每个 `--strategy` 指定一个方案。下例在相同全局批次下比较 TP1 和 TP2。策略中的 DCP 表示解码上下文并行，默认值 1 表示关闭。DCP 复用 TP 设备，其值必须能整除 TP。
 
-多策略报告使用一张交互图。Prefill 默认对比各 Batch 的 TTFT，Decode 默认对比 ITL。将纵轴切换为单卡吞吐，可查看并发与吞吐的关系。将横轴切换为时延，可查看时延与吞吐的关系。点击右侧策略可同步筛选图表和表格，选中“显示完整 SLA 范围”可查看时延上限。
+```bash
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
+  --num-queries 1 2 4 8 --input-length 1024 --metrics ttft,itl \
+  --strategy tp=1 --strategy tp=2 --device TEST_DEVICE \
+  --html-file strategies.html
+```
 
-同一策略和 Batch 有有效 TTFT 和 ITL 时，横轴可选 E2E Normalized Interactivity。该指标包含首 Token 等待时间，按 `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)` 估算单用户生成速度。假设输出长度 L 默认为 1,024 Token，可在图中修改。
+打开 `strategies.html`，选择 Prefill 查看首 Token 时延（TTFT），选择 Decode 查看相邻输出 Token 的平均间隔（ITL）。点击右侧策略可同时筛选图表和明细表。将纵轴切换为单卡吞吐，可比较同一时延下的吞吐。
+
+- Decode 单卡输出吞吐为 `1000 × 全局批次 ÷ ITL（ms）÷ 卡数`。策略报告的 ITL 已考虑 MTP 平均产出。整网报告在多 Token 步缺少平均产出时只展示步速。
+- Prefill 单卡输入吞吐为 `全局批次 × 输入长度 ÷ 执行秒数 ÷ 卡数`，策略报告使用模型侧 TTFT。吞吐估算不含服务排队开销。选择每美元 Token 数时，在页面输入每卡每小时的美元成本。
+- 同一策略和批次同时有 TTFT 和 ITL 时，可选择 E2E Normalized Interactivity。它将首 Token 等待计入单用户速度，按 `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)` 估算，输出长度 L 默认为 1024，可在图中调整。
+
+双击 HTML 即可离线查看。如需在运行命令的机器上预览整网报告，可加 `--html-port 8771`。服务默认仅监听本机，只提供该报告的副本。
 
 #### 使用 JSON 配置逐权重量化
 

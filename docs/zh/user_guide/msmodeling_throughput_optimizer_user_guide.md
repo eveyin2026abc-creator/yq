@@ -755,7 +755,7 @@ python -m cli.inference.throughput_optimizer Qwen/Qwen3-32B \
 
 #### 多设备 HTML 散点图
 
-在同一条命令的 `--device` 后列出设备型号，用 `--html-file` 指定输出文件。优化器会生成可离线打开的 HTML。设备用颜色区分，并行策略用点的形状区分。可切换横轴、筛选系列、点击散点或表格行查看读数。默认按当前横轴从小到大连接同一设备、同一并行策略的有效点。取消勾选“显示连线”即可只看散点。
+在仓库根目录运行下例，在相同卡数和时延上限下搜索两种设备的并行配置。用 `--html-file` 自定义报告路径，打开 `multi-device.html` 即可离线比较，无需同名 JSON。
 
 ```bash
 msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_0_6b \
@@ -773,9 +773,11 @@ msmodeling inference throughput-optimizer tests/assets/model_config/qwen3_dense_
   --html-file multi-device.html
 ```
 
-散点图复用优化器返回的采样结果，排除显存不足的点。优化器可能跳过或提前停止部分候选，未返回的并发不补点。Prefill 使用输入吞吐与 TTFT，Decode 使用输出吞吐与 TPOT。`--target-qps` 容量规划模式不生成散点图。
+- **读图**。Prefill 对比首 Token 时延（TTFT）和输入吞吐，Decode 对比每 Token 时延（TPOT）和输出吞吐。颜色区分设备，点形区分策略。点击点或表格行查看读数。
+- **连线**。同一设备和策略的有效点按当前横轴从小到大连接。取消“显示连线”即可只看散点。
+- **缺少采样点**。图中只显示优化器实际返回且显存充足的点。搜索可能跳过候选或提前结束。`--target-qps` 容量规划模式不能与 `--html-file` 同用。
 
-如需固定并行策略和全局 Batch，使用 `text-generate` 的 `--strategy` 模式。下例按设备对比 TTFT 和 ITL，可切换曲线与散点。单设备仍生成原策略报告。
+若要固定策略和全局批次，改用下例的 `text-generate --strategy`。指定多个设备可比较各设备的 TTFT 和 ITL，指定一个设备则生成[多策略报告](msmodeling_tensor_cast_user_guide.md#对比指定的并行策略)。
 
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
