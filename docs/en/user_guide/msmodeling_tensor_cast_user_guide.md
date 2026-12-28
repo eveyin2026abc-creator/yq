@@ -80,7 +80,7 @@ msmodeling inference text-generate Qwen/Qwen3-32B \
   --decode --device TEST_DEVICE --html-file decode.html
 ```
 
-Open `decode.html` offline to inspect network and operator latencies. The underlying data is in `decode.json`. For a single batch, `--html-file` is optional. To compare fixed parallel strategies, repeat `--strategy` as shown in the [multi-device example](msmodeling_throughput_optimizer_user_guide.md).
+Open `decode.html` offline to inspect network and operator latencies. The data is embedded in the HTML. For a single batch, `--html-file` is optional. To compare fixed parallel strategies, repeat `--strategy` as shown in the [multi-device example](msmodeling_throughput_optimizer_user_guide.md).
 
 The `--html-port` preview serves only a copy of the current HTML report. It listens on localhost by default. Use other bind addresses only on trusted networks.
 
@@ -419,7 +419,7 @@ The main parameters are as follows:
 | --graph-log-path                     | Debugging Options | Optional | Specifies the output **directory** for the compilation graph log. Use it only when debugging the compile path. Each pass writes multiple dump files to this directory.<br>1. Type: Str.<br>2. Value range: directory path.<br>3. Default: `None`. |
 | --dump-input-shapes                  | Debugging Options | Optional | Outputs the input shape information to help troubleshoot the model input configuration.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
 | --dump-op-bound-results              | Debugging Options | Optional | Outputs the operator-level memory, communication, MMA, and GP bound ratios in the result table.<br>1. Type: Bool.<br>2. Value range: on/off flag.<br>3. Default: `False`. |
-| --html-file              | Debugging Options | Optional | Write an offline HTML report and a JSON file with the same base name. |
+| --html-file              | Debugging Options | Optional | Write an offline HTML report. |
 | --chrome-trace-file                  | Debugging Options | Optional | Specifies the Chrome trace output path for exporting the performance timeline.<br>1. Type: Str.<br>2. Value range: file path.<br>3. Default: `None`. |
 | --num-hidden-layers-override         | Debugging Options | Optional | Overrides the number of hidden layers in the model. For debugging only.<br>1. Type: Int.<br>2. Value range: non-negative integer.<br>3. Default: 0. |
 | --op-efficiency-profile              | Debugging Options | Optional | Imports an existing `.xlsx` workbook and recomputes performance using its compute, HBM, and communication efficiency overrides. Uses `analytic` by default when you omit `--performance-model`. No workbook is imported by default. |

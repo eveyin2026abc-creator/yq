@@ -126,7 +126,7 @@ def test_cli_reports_html_write_failure(monkeypatch, caplog, error):
     monkeypatch.setattr(cli, "run_multi_device_loop", lambda *a, **kw: SimpleNamespace(scatter=[]))
     monkeypatch.setattr(cli, "render_cross_hardware_summary", lambda *a, **kw: None)
 
-    def fail_write(*_):
+    def fail_write(*_, **kwargs):
         raise error
 
     monkeypatch.setattr(device_comparison, "write_comparison", fail_write)

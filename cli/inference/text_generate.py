@@ -337,7 +337,7 @@ def main():
         parser = build_argparser(STRATEGY_SPEC)
         args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
         command = format_command(["msmodeling", "inference", "text-generate", *raw_argv])
-        return run_strategy_report(args, command, parser)
+        return run_strategy_report(args, command, parser, html_only=True)
 
     args = arg_parse()
     command = format_text_generate_command(sys.argv[1:])

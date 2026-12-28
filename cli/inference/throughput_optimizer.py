@@ -480,6 +480,7 @@ def main():
                     "points": hw_rows.scatter,
                     "limits": {"ttft": args.ttft_limits or None, "tpot": args.tpot_limits or None},
                 },
+                html_only=True,
             )
         except (OSError, ValueError) as exc:
             logger.error("Failed to write HTML comparison report to %s: %s", output, exc)

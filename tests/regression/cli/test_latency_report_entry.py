@@ -17,6 +17,7 @@
 """Regression checks for text-generate reports and the offline wheel."""
 
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -45,9 +46,15 @@ def run_report(path, *options):
         str(path),
         *options,
     ]
+    sibling = path.with_suffix(".json")
+    before = sibling.read_bytes() if sibling.exists() else None
     result = run_cli_main(main, argv, prog="msmodeling")
     assert result.returncode == 0, f"expected CLI exit 0, got {result.returncode}: {result.stderr}"
-    return json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    assert (sibling.read_bytes() if sibling.exists() else None) == before
+    html = path.read_text(encoding="utf-8")
+    match = re.search(r"""id=["']report-data["']>(.*?)</script>""", html, re.DOTALL)
+    assert match is not None, f"expected embedded report-data in {path}, got {html[:120]!r}"
+    return json.loads(match.group(1))
 
 
 @pytest.mark.parametrize(
@@ -122,7 +129,7 @@ def test_strategies_from_args_with_named_or_implicit_strategy_returns_only_reque
 def test_text_generate_with_strategy_exports_requested_batches_and_sla(tmp_path, source):
     options = ["--strategy", "tp=1", "--batch-sizes", "1,2"]
     if source == "file":
-        config = tmp_path / "strategies.json"
+        config = tmp_path / "strategy.json"
         config.write_text('{"strategies":[{"tp":1}]}', encoding="utf-8")
         options = ["--strategy-file", str(config), "--num-queries", "1", "2"]
     payload = run_report(
@@ -162,8 +169,6 @@ def test_text_generate_with_duplicate_devices_exports_each_device_once_in_order(
     )
     expected = ["TEST_DEVICE", "ATLAS_950_486T_96G"]
     assert payload["devices"] == expected
-    embedded = path.read_text(encoding="utf-8").split('id="report-data">', 1)[1].split("</script>", 1)[0]
-    assert json.loads(embedded)["devices"] == expected
 
 
 def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_path):

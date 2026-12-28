@@ -118,17 +118,23 @@ def strategies_from_args(args: argparse.Namespace) -> list[StrategySpec]:
     return strategies
 
 
-def run_strategy_report(args: argparse.Namespace, command: str, parser: argparse.ArgumentParser) -> int:
+def run_strategy_report(
+    args: argparse.Namespace,
+    command: str,
+    parser: argparse.ArgumentParser,
+    *,
+    html_only: bool = False,
+) -> int:
     """Compare fixed strategies with the existing single- and multi-device reports."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         strategies = strategies_from_args(args)
-        return _export(args, command, parser, strategies)
+        return _export(args, command, parser, strategies, html_only)
     except (OSError, ValueError, argparse.ArgumentTypeError) as exc:
         parser.error(str(exc))
 
 
-def _export(args, command, parser, strategies):
+def _export(args, command, parser, strategies, html_only):
     devices = list(dict.fromkeys(args.device or ["TEST_DEVICE"]))
     options = dict(
         model_id=args.model_id,
@@ -148,8 +154,8 @@ def _export(args, command, parser, strategies):
         if check_device_targets(targets, logging.getLogger(__name__)) is None:
             parser.error("Invalid device selection for the requested strategies")
         reports = [run_strategy_comparison(device=device, **options) for device in devices]
-        write_comparison(args.output, comparison_payload(reports))
+        write_comparison(args.output, comparison_payload(reports), html_only=html_only)
         return 0
     report = run_strategy_comparison(device=devices[0], **options)
-    emit_report(report, args.output, parser)
+    emit_report(report, args.output, parser, html_only=html_only)
     return 0

@@ -80,7 +80,7 @@ msmodeling inference text-generate Qwen/Qwen3-32B \
   --decode --device TEST_DEVICE --html-file decode.html
 ```
 
-运行后可离线打开 `decode.html` 查看整网时延和算子明细，`decode.json` 保存对应数据。单个批次可以省略 `--html-file`。如需对比多种并行策略，可在同一命令中重复指定 `--strategy`，详见[多设备对比示例](msmodeling_throughput_optimizer_user_guide.md)。
+运行后可离线打开 `decode.html` 查看整网时延和算子明细，数据已内嵌在 HTML 中。单个批次可以省略 `--html-file`。如需对比多种并行策略，可在同一命令中重复指定 `--strategy`，详见[多设备对比示例](msmodeling_throughput_optimizer_user_guide.md)。
 
 使用 `--html-port` 预览时，服务仅提供当前 HTML 的副本。默认监听本机，请仅在可信网络中使用其他监听地址。
 
@@ -413,7 +413,7 @@ Run a simulated LLM inference pass and dump the perf result.
 | --graph-log-path | Debugging Options | 可选 | 指定编译图日志输出**目录**，仅在 compile 路径调试时使用。各 pass 会在该目录下写出多个 dump 文件。<br>1. 类型：Str。<br>2. 取值范围：目录路径。<br>3. 默认值：`None`。 |
 | --dump-input-shapes | Debugging Options | 可选 | 输出输入 shape 信息，便于排查模型输入配置。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。 |
 | --dump-op-bound-results | Debugging Options | 可选 | 在结果表中输出算子级 memory、communication、MMA、GP bound 比例。<br>1. 类型：Bool。<br>2. 取值范围：开关参数。<br>3. 默认值：`False`。 |
-| --html-file | Debugging Options | 可选 | 生成离线 HTML 报告和同名 JSON 数据文件。 |
+| --html-file | Debugging Options | 可选 | 生成离线 HTML 报告。 |
 | --chrome-trace-file | Debugging Options | 可选 | 指定 Chrome trace 输出路径，用于导出性能时间线。<br>1. 类型：Str。<br>2. 取值范围：文件路径。<br>3. 默认值：`None`。 |
 | --num-hidden-layers-override | Debugging Options | 可选 | 覆盖模型 hidden layers 数量，仅用于调试。<br>1. 类型：Int。<br>2. 取值范围：非负整数。<br>3. 默认值：`0`。 |
 | --op-efficiency-profile | Debugging Options | 可选 | 导入已有的 `.xlsx` 工作簿，应用其中的计算、HBM 和通信利用率覆盖值后重算。默认不导入。适用于 `analytic`，省略 `--performance-model` 时默认使用 `analytic`。 |

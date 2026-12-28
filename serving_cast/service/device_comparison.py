@@ -47,7 +47,7 @@ def render_comparison(payload: dict) -> str:
     return template.replace("__REPORT__", data)
 
 
-def write_comparison(output: str, payload: dict) -> None:
+def write_comparison(output: str, payload: dict, *, html_only: bool = False) -> None:
     path = Path(output)
     if path.suffix.lower() != ".html":
         raise ValueError("Expected .html output")
@@ -55,6 +55,10 @@ def write_comparison(output: str, payload: dict) -> None:
         payload = dict(payload, command=format_command(payload["command"]))
     path.parent.mkdir(parents=True, exist_ok=True)
     html = render_comparison(payload)
+    if html_only:
+        path.write_text(html, encoding="utf-8")
+        print(f"Wrote {path}")
+        return
     data = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
     path.with_suffix(".json").write_text(data, encoding="utf-8")
     path.write_text(html, encoding="utf-8")

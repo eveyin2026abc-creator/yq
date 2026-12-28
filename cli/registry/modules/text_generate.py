@@ -722,7 +722,7 @@ STRATEGY_SPEC = ModuleSpec(
             default="latency-trend.html",
             cli_extra_flags=("output",),
             cli_dest="output",
-            cli_help="HTML output path. A JSON file with the same stem is written beside it.",
+            cli_help="Standalone HTML output path.",
         ),
     ],
     validators=[ValidatorRef(name="strategyReport", fn=V.strategy_report)],

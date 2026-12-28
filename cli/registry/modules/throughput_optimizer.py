@@ -48,7 +48,7 @@ HTML_FILE = Param(
     default=None,
     group="Debug",
     cli_metavar="<FILE>",
-    cli_help="Write an offline throughput scatter plot and adjacent JSON for all devices and strategies.",
+    cli_help="Write an offline throughput scatter plot for all devices and strategies.",
 )
 
 # Request (2 params)
