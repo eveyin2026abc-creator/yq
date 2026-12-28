@@ -506,7 +506,7 @@ SPEC = ModuleSpec(
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 1 2 4 8 "
         "--query-length 1 --context-length 4096 --decode --device TEST_DEVICE "
         "--dump-op-bound-results --html-file latency-trend.html\n"
-        "# Compare fixed strategies (both phases by default; choose --prefill or --decode for one)\n"
+        "# Compare fixed strategies (default Prefill; use --decode for ITL)\n"
         "msmodeling inference text-generate Qwen/Qwen3-32B --num-queries 2 4 --query-length 1024 "
         "--strategy tp=1 --strategy tp=2 --html-file strategies.html"
     ),
@@ -631,8 +631,6 @@ SPEC = ModuleSpec(
 )
 
 
-# Fixed strategies define their own parallelism and phase lengths. Keep their
-# defaults independent of the ordinary single-run options and the Web UI.
 STRATEGY_SPEC = ModuleSpec(
     module_id=SPEC.module_id,
     title="Batch-size latency trends",
@@ -643,8 +641,8 @@ STRATEGY_SPEC = ModuleSpec(
         S.MODEL_ID,
         NUM_QUERIES.override(required=False, default=(1, 2, 4, 8, 16, 32, 64), cli_help="Global batch sizes."),
         S.DEVICE,
-        QUERY_LENGTH.override(required=False, cli_help="Prompt tokens for Prefill or both phases (default 4096)."),
-        CONTEXT_LENGTH.override(default=None, min=1, cli_help="Decode-only context tokens (default 4096)."),
+        QUERY_LENGTH,
+        CONTEXT_LENGTH,
         Param(
             name="strategy",
             data_type="string",
@@ -654,12 +652,15 @@ STRATEGY_SPEC = ModuleSpec(
             cli_help="Repeat to compare fixed strategies, e.g. tp=4,ep=2,mtp=2,accept=1.8. "
             "Name and device count are inferred when omitted. No search is performed.",
         ),
-        PREFILL.override(cli_help="Only compare TTFT. Omit both phase flags to compare TTFT and ITL."),
-        DECODE.override(cli_help="Only compare ITL. Mutually exclusive with --prefill."),
+        PREFILL,
+        DECODE,
         S.QUANTIZE_LINEAR_ACTION.override(default=S.QuantizeLinearAction.DISABLED, cli_dest="quantize_linear"),
         Param(name="performance-model", data_type="string", default="analytic", choices=["analytic"]),
         NUM_HIDDEN_LAYERS_OVERRIDE.override(cli_dest="num_hidden_layers"),
         HTML_FILE.override(default="latency-trend.html", cli_dest="output", cli_help="Standalone HTML output path."),
     ],
-    validators=[ValidatorRef(name="strategyReport", fn=V.strategy_report)],
+    validators=[
+        ValidatorRef(name="prefillDecodeMutex", fn=V.prefill_decode_mutex, wants_provided=True),
+        ValidatorRef(name="strategyReport", fn=V.strategy_report),
+    ],
 )

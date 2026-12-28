@@ -104,17 +104,11 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --html-file strategies.html
 ```
 
-每次只指定一种设备型号。双阶段或仅 Prefill 用 `--query-length` 指定提示词长度。双阶段时，Decode 使用同样长度的历史上下文。仅 Decode 时改用 `--decode --context-length 1024`，每步长度由策略的 MTP 设置决定。提示词长度默认 4096。
-
-多策略模式默认同时运行两个阶段。仅看 TTFT 时加 `--prefill`，仅看 ITL 时加 `--decode`，两者互斥。未指定 `--strategy` 时仍默认运行 Prefill。
-
-在图表中填写 SLA 可标出超时区域。TTFT（ms）和 ITL（ms/token）各自保留输入值，清空即取消标注。阈值仅在当前页面生效，不影响仿真。
-
-打开 `strategies.html`，选择 Prefill 查看首 Token 时延（TTFT），选择 Decode 查看相邻输出 Token 的平均间隔（ITL）。点击右侧策略可同时筛选图表和明细表。将纵轴切换为单卡吞吐，可比较同一时延下的吞吐。
-
+每次选择一种设备型号和一个阶段。上例默认跑 Prefill，展示首 Token 时延（TTFT）。显式传 `--prefill` 效果相同。改为 `--decode --query-length 1 --context-length 1024` 可查看生成间隔（ITL），请另存为 `decode-strategies.html`。
+- `--query-length` 必填，表示本次新增 Token 数。`--context-length` 表示已有上下文，默认 0。两阶段均可同时指定这两个长度。`--prefill` 与 `--decode` 互斥。MTP 解码按推测 Token 数加 1 对齐单步长度。
+- 点击策略筛选图表与明细。SLA 输入框用于标记超时区域，TTFT 用 ms，ITL 用 ms/token。清空或刷新可取消标注，不影响仿真。
 - Decode 单卡输出吞吐为 `1000 × 全局批次 ÷ ITL（ms）÷ 卡数`。策略报告的 ITL 已考虑 MTP 平均产出。整网报告在多 Token 步缺少平均产出时只展示步速。
 - Prefill 单卡输入吞吐为 `全局批次 × 输入长度 ÷ 执行秒数 ÷ 卡数`，策略报告使用模型侧 TTFT。吞吐估算不含服务排队开销。选择每美元 Token 数时，在页面输入每卡每小时的美元成本。
-- 同一策略和批次同时有 TTFT 和 ITL 时，可选择 E2E Normalized Interactivity。它将首 Token 等待计入单用户速度，按 `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)` 估算，输出长度 L 默认为 1024，可在图中调整。
 
 命令写完报告后即退出。用浏览器直接打开 HTML，无需启动服务。
 

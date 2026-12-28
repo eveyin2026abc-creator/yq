@@ -117,27 +117,21 @@ def test_arg_parse_with_single_batch_keeps_scalar_and_disables_export_by_default
     ],
 )
 def test_strategies_from_args_with_named_or_implicit_strategy_returns_only_requested_configs(options, expected):
-    args = build_argparser(STRATEGY_SPEC).parse_args([MODEL, *options])
+    args = build_argparser(STRATEGY_SPEC).parse_args([MODEL, "--query-length", "1", *options])
     specs = strategies_from_args(args)
     actual = [(s.name, s.num_devices, s.num_mtp_tokens, s.acceptance_length) for s in specs]
     check_output("strategy settings", actual, expected)
 
 
-@pytest.mark.parametrize(
-    "flags, expected",
-    [
-        (("--query-length", "16"), ["ttft", "itl"]),
-        (("--prefill", "--query-length", "16"), ["ttft"]),
-        (("--decode", "--context-length", "16"), ["itl"]),
-    ],
-)
+@pytest.mark.parametrize("flags, expected", [((), "ttft"), (("--prefill",), "ttft"), (("--decode",), "itl")])
 def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(tmp_path, flags, expected):
-    payload = run_report(tmp_path / "strategy.html", "--strategy", "tp=1", "--num-queries", "1", "2", *flags)
-    check_output("prompt length", payload["input_length"], 16)
-    check_output("reported phases", payload["metrics"], expected)
+    options = "--strategy tp=1 --num-queries 1 2 --query-length 16 --context-length 32".split()
+    payload = run_report(tmp_path / "strategy.html", *options, *flags)
+    check_output("query and context", (payload["input_length"], payload["context_length"]), (16, 32))
+    check_output("reported phases", payload["metrics"], [expected])
     for point in payload["points"]:
         actual = [key for key in ("ttft", "itl") if point[key + "_ms"] is not None]
-        check_output("measured phases", actual, expected)
+        check_output("measured phases", actual, [expected])
     check_output("no SLA", (payload["ttft_sla_ms"], payload["itl_sla_ms"]), (None, None))
     points = [(p["strategy_name"], p["batch_size"], p["error"]) for p in payload["points"]]
     check_output("strategy batches", points, [("TP1", 1, None), ("TP1", 2, None)])
@@ -148,6 +142,7 @@ def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(t
     [
         ("--prefill", "--decode"),
         ("--metrics", "itl"),
+        ("--device", "TEST_DEVICE", "ATLAS_950_486T_96G"),
         ("--device", "TEST_DEVICE", "--device", "ATLAS_950_486T_96G"),
         ("--devices", "TEST_DEVICE"),
         ("--input-length", "16"),
@@ -156,8 +151,8 @@ def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(t
         ("--output", "x.html"),
         ("--quantize-linear", "FP8"),
         ("--num-hidden-layers", "2"),
-        ("--context-length", "16", "--prefill"),
-        ("--query-length", "16", "--decode"),
+        ("--context-length", "-1"),
+        ("--query-length", "0"),
         ("--strategy-file", "a.yaml"),
         ("--ttft-limit", "200"),
         ("--tpot-limit", "12"),
@@ -166,16 +161,11 @@ def test_text_generate_with_strategy_exports_only_requested_phases_and_batches(t
     ],
 )
 def test_text_generate_with_conflicting_or_removed_strategy_options_rejects_flags(flags):
-    result = run_cli_main(main, ["inference", "text-generate", MODEL, "--strategy", "tp=1", *flags])
-    check_output("CLI usage error", result.returncode, 2)
-    assert flags[0] in result.stderr, f"expected {flags[0]} in error, got {result.stderr!r}"
-
-
-def test_text_generate_with_two_device_names_rejects_second_profile():
-    argv = ["inference", "text-generate", MODEL, "--strategy", "tp=1", "--device", "TEST_DEVICE", "ATLAS_950_486T_96G"]
+    argv = ["inference", "text-generate", MODEL, "--query-length", "1", "--strategy", "tp=1", *flags]
     result = run_cli_main(main, argv)
-    check_output("multiple devices", result.returncode, 2)
-    assert "ATLAS_950_486T_96G" in result.stderr, f"expected rejected second device, got {result.stderr!r}"
+    check_output("CLI usage error", result.returncode, 2)
+    expected = flags[2] if flags[0] == "--device" else flags[0]
+    assert expected in result.stderr, f"expected {expected} in error, got {result.stderr!r}"
 
 
 def test_text_generate_with_two_batches_writes_separate_operator_workbooks(tmp_path):

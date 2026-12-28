@@ -1108,15 +1108,9 @@ def validate_pp_layer_partitions(params: dict[str, Any], provided: set[str] | No
 
 
 def strategy_report(params: dict[str, Any]) -> str | None:
-    """Validate phase-specific lengths for the fixed-strategy sweep."""
+    """Validate fixed strategies and the report path."""
     if not params.get("strategy"):
         return "Expected --strategy"
-    if params.get("prefill") and params.get("decode"):
-        return "--prefill and --decode are mutually exclusive"
-    if params.get("decode") and params.get("query-length") not in (None, 1):
-        return "Use --context-length for --decode; --query-length must be 1 if specified"
-    if not params.get("decode") and params.get("context-length") is not None:
-        return "Use --query-length for Prefill or both phases; --context-length requires --decode"
     return html_output_path(params.get("html-file"))
 
 

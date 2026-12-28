@@ -104,17 +104,11 @@ msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --html-file strategies.html
 ```
 
-Specify one device profile. Use `--query-length` for Prefill or both phases. In a two-phase run, Decode uses the same length as its context. For Decode alone, use `--decode --context-length 1024` instead. The strategy sets the MTP step length. The prompt defaults to 4096 tokens.
-
-Strategy comparisons run both phases by default. Use either `--prefill` for TTFT only or `--decode` for ITL only. Without `--strategy`, the default remains Prefill.
-
-Enter an optional SLA on the chart to highlight timeouts. TTFT (ms) and ITL (ms/token) retain separate values until reload. Clear the field to remove the highlight. This does not affect simulation.
-
-Open `strategies.html`. Select Prefill for time to first token (TTFT) or Decode for inter-token latency (ITL). Selecting a strategy filters both the chart and table. Switch the vertical axis to throughput per device to compare configurations at the same latency.
-
+Choose one device profile and one phase. The example defaults to Prefill (TTFT), equivalent to specifying `--prefill`. For ITL, replace the length option with `--decode --query-length 1 --context-length 1024` and save to `decode-strategies.html`.
+- Both phases accept the required new token count (`--query-length`) and prior context (`--context-length`, default 0). The phase flags are mutually exclusive. MTP aligns the Decode query length to the draft token count plus one.
+- Select a strategy to filter the chart and table. Enter an optional SLA in ms for TTFT or ms/token for ITL. Clear the field or reload to reset the highlight without affecting simulation.
 - Decode output tokens per second per device equal `1000 × global batch / ITL_ms / device count`. Strategy ITL accounts for MTP acceptance. For multi-token steps without an accepted-token estimate, network reports show step rate only.
 - Prefill input tokens per second per device equal `global batch × input length / execution seconds / device count`. Strategy reports use model-side TTFT. Estimates exclude service queuing. For tokens per dollar, enter the hourly cost in USD per device.
-- For paired TTFT and ITL samples at the same batch and strategy, choose E2E Normalized Interactivity to include the wait for the first token. Estimated per-user speed is `1000 × L / (TTFT_ms + (L - 1) × ITL_ms)`. Adjust the assumed output length L on the chart. It defaults to 1,024 tokens.
 
 The command exits after writing the report. Open the HTML directly in a browser. No server is required.
 

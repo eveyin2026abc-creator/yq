@@ -93,6 +93,7 @@ class StrategyLatencyReport:
     itl_sla_ms: Optional[float] = None
     command: str = ""
     metrics: Sequence[str] = ("ttft", "itl")
+    context_length: Optional[int] = None
 
 
 def _classified_share(breakdowns: dict[str, dict[str, float]], model_name: str) -> BoundShare:
@@ -234,6 +235,7 @@ def _strategy_phase_report(
     model_id: str,
     device: str,
     input_length: int,
+    context_length: Optional[int],
     batches_per_rank: Sequence[int],
     strategy: StrategySpec,
     phase: str,
@@ -247,15 +249,16 @@ def _strategy_phase_report(
     from tensor_cast.core.quantization.datatypes import QuantizeLinearAction
     from tensor_cast.core.user_config import UserInputConfig
 
+    # Legacy paired reports use the prompt as Decode context. The CLI supplies both lengths explicitly.
+    decode = phase == "decode"
+    query = 1 if decode and context_length is None else input_length
     user_input = UserInputConfig(
         device=device,
         model_id=model_id,
         num_queries=int(batches_per_rank[0]),
-        query_len=(strategy.num_mtp_tokens + 1)
-        if phase == "decode" and strategy.num_mtp_tokens
-        else (1 if phase == "decode" else input_length),
-        context_length=input_length if phase == "decode" else 0,
-        decode=phase == "decode",
+        query_len=strategy.num_mtp_tokens + 1 if decode and strategy.num_mtp_tokens else query,
+        context_length=context_length if context_length is not None else (input_length if decode else 0),
+        decode=decode,
         num_mtp_tokens=strategy.num_mtp_tokens if phase == "decode" else 0,
         speculative_method="mtp" if phase == "decode" and strategy.num_mtp_tokens else None,
         num_speculative_tokens=strategy.num_mtp_tokens if phase == "decode" else 0,
@@ -290,6 +293,7 @@ def run_strategy_comparison(
     itl_sla_ms: Optional[float] = None,
     command: str = "",
     metrics: Sequence[str] = ("ttft", "itl"),
+    context_length: Optional[int] = None,
 ) -> StrategyLatencyReport:
     """Collect model-side TTFT and one-step ITL for explicitly supplied strategies."""
     batches = [int(value) for value in batch_sizes]
@@ -334,6 +338,7 @@ def run_strategy_comparison(
                         model_id=model_id,
                         device=device,
                         input_length=input_length,
+                        context_length=context_length,
                         batches_per_rank=per_rank,
                         strategy=strategy,
                         phase=phase,
@@ -383,4 +388,5 @@ def run_strategy_comparison(
         itl_sla_ms=itl_sla_ms,
         command=command,
         metrics=requested_metrics,
+        context_length=context_length,
     )

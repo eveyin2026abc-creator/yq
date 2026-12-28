@@ -35,6 +35,7 @@ def strategy_payload(report: StrategyLatencyReport) -> dict:
         "model_id": report.model_id,
         "device": report.device,
         "input_length": report.input_length,
+        "context_length": report.context_length,
         "batch_scope": "global",
         "batch_sizes": list(report.batch_sizes),
         "performance_model": report.performance_model,
@@ -208,6 +209,8 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
                 *common,
                 "--query-length",
                 str(report.input_length),
+                "--context-length",
+                str(report.context_length or 0),
                 "--prefill",
                 "--html-file",
                 f"{strategy.name.lower()}-prefill.html",
@@ -217,9 +220,9 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
             args = [
                 *common,
                 "--query-length",
-                "1",
+                str(report.input_length if report.context_length is not None else 1),
                 "--context-length",
-                str(report.input_length),
+                str(report.input_length if report.context_length is None else report.context_length),
                 "--decode",
             ]
             if strategy.num_mtp_tokens:
@@ -594,12 +597,13 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
         if metric in report.metrics
     )
     model = html.escape(report.model_id.rstrip("/").split("/")[-1])
+    context = "" if report.context_length is None else f" · Context {report.context_length:,}"
     return f"""<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
 <title>{model} · 多切分策略性能对比</title><style>{_CHART_STYLE}</style></head>
 <body><main>
 <header class='toolbar'><div><h1>{model} · 多切分策略性能对比</h1>
-<p class='meta'>{html.escape(report.device)} · 输入 {report.input_length:,} Token · {len(report.strategies)} 种策略 · {len(report.batch_sizes)} 个 Batch</p>
+<p class='meta'>{html.escape(report.device)} · Query {report.input_length:,}{context} Token · {len(report.strategies)} 种策略 · {len(report.batch_sizes)} 个 Batch</p>
 </div><button id='download' data-name='{html.escape(download_name, quote=True)}'>下载 HTML</button></header>
 {command}
 <section class='card'>

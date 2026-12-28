@@ -107,13 +107,14 @@ def _export(args, command, parser, strategies, html_only):
         device=args.device,
         model_id=args.model_id,
         batch_sizes=args.num_queries,
-        input_length=(args.context_length if args.decode else args.query_length) or 4096,
+        input_length=args.query_length,
+        context_length=args.context_length,
         strategies=strategies,
         quantize_linear=args.quantize_linear.value,
         performance_model=args.performance_model,
         num_hidden_layers=args.num_hidden_layers,
         command=command,
-        metrics=["ttft"] if args.prefill else ["itl"] if args.decode else ["ttft", "itl"],
+        metrics=["itl" if args.decode else "ttft"],
     )
     emit_report(report, args.output, parser, html_only=html_only)
     return 0

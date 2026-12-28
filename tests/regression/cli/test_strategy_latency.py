@@ -297,7 +297,7 @@ def test_strategy_export_with_two_inline_strategies(monkeypatch, tmp_path):
     from cli.registry.modules.text_generate import STRATEGY_SPEC
 
     output = tmp_path / "nested" / "report.html"
-    argv = ["model", "--strategy", "tp=1", "--strategy", "tp=2,ep=2", "--html-file", str(output)]
+    argv = ["model", "--query-length", "8", "--strategy", "tp=1", "--strategy", "tp=2,ep=2", "--html-file", str(output)]
     args = parse_module_args(STRATEGY_SPEC, build_argparser(STRATEGY_SPEC), argv)
 
     def collect(**options):
