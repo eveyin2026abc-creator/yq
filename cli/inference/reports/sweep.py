@@ -140,7 +140,7 @@ def point_from_runtime(
 
 
 @contextmanager
-def _batch_requests(runner, user_input):
+def _batch_requests(runner, user_input, *, per_rank):
     """Bind batch-dependent metrics and requests only for this inference."""
     config = getattr(runner, "user_input", user_input)
     original_size = config.num_queries
@@ -149,9 +149,11 @@ def _batch_requests(runner, user_input):
     owns_default = "request_info_default" in vars(runner)
     original_requests = getattr(runner, "request_info_default", None)
     try:
-        config.num_queries = user_input.num_queries
+        # Strategy points and their legacy defaults are per rank. ModelRunner
+        # splits global concurrency itself, both for input shapes and for metrics.
+        config.num_queries = user_input.num_queries * (user_input.dp_size if per_rank else 1)
         runner.request_info_default = requests
-        yield requests
+        yield [config.get_request_info()] if per_rank else requests
     finally:
         config.num_queries = original_size
         if owns_default:
@@ -170,6 +172,7 @@ def sweep_loaded_runner(
     before_batch=None,
     after_batch=None,
     run_batch=None,
+    batches_are_per_rank: bool = False,
 ) -> LatencyReport:
     """Resimulate ``batch_sizes`` on a runner already built by text-generate."""
     from tensor_cast.core.input_generator import generate_inputs
@@ -193,7 +196,7 @@ def sweep_loaded_runner(
             captured["runtime"] = runtime
 
         logger.info("Simulating batch_size=%s", batch_size)
-        with _batch_requests(runner, user_input) as requests:
+        with _batch_requests(runner, user_input, per_rank=batches_are_per_rank) as requests:
             if run_batch is None:
                 metrics = runner.run_inference(
                     requests=requests, generate_inputs_func=generate_inputs, runtime_observer=_observe
@@ -281,7 +284,7 @@ def _strategy_phase_report(
     user_input = UserInputConfig(
         device=device,
         model_id=model_id,
-        num_queries=int(batches_per_rank[0]),
+        num_queries=int(batches_per_rank[0]) * strategy.dp_size,
         query_len=strategy.num_mtp_tokens + 1 if decode and strategy.num_mtp_tokens else query,
         context_length=context_length if context_length is not None else (input_length if decode else 0),
         decode=decode,
@@ -302,7 +305,7 @@ def _strategy_phase_report(
         **({"num_hidden_layers_override": num_hidden_layers} if num_hidden_layers is not None else {}),
     )
     logger.info("Building strategy=%s phase=%s", strategy.name, phase)
-    return sweep_loaded_runner(ModelRunner(user_input), user_input, batches_per_rank)
+    return sweep_loaded_runner(ModelRunner(user_input), user_input, batches_per_rank, batches_are_per_rank=True)
 
 
 def run_strategy_comparison(

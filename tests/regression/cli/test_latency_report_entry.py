@@ -309,3 +309,43 @@ def test_sweep_restores_runner_after_failed_inference():
         sweep_loaded_runner(runner, config, [4])
     assert config.num_queries == 1
     assert runner.request_info_default is original
+
+
+@pytest.mark.parametrize(("metric", "decode"), [("ttft", False), ("itl", True)], ids=["prefill", "decode"])
+def test_strategy_dp2_splits_global_batch_once(metric, decode, monkeypatch):
+    from cli.inference.reports.sweep import StrategySpec, run_strategy_comparison
+    from tensor_cast.core import input_generator
+    from tensor_cast.core.model_runner import ModelRunner
+
+    inputs = []
+    metrics = []
+    generate_inputs = input_generator.generate_inputs
+    run_inference = ModelRunner.run_inference
+
+    def record_inputs(model, requests, **kwargs):
+        data = generate_inputs(model, requests, **kwargs)
+        # One token per request, so the token count is the local batch.
+        inputs.append((requests[0].is_decode, requests[0].concurrency, data["input_ids"].numel()))
+        return data
+
+    def record_metrics(self, **kwargs):
+        result = run_inference(self, **kwargs)
+        metrics.append((self.user_input.num_queries, result.batch_size))
+        return result
+
+    monkeypatch.setattr(input_generator, "generate_inputs", record_inputs)
+    monkeypatch.setattr(ModelRunner, "run_inference", record_metrics)
+    report = run_strategy_comparison(
+        model_id=MODEL,
+        batch_sizes=[4, 8],
+        input_length=1,
+        context_length=32 if decode else 0,
+        strategies=[StrategySpec("DP2", num_devices=2, dp_size=2)],
+        metrics=[metric],
+        num_hidden_layers=1,
+    )
+    assert all(point.error is None for point in report.points), report.points
+    assert inputs == [(decode, 4, 2), (decode, 8, 4)]
+    assert metrics == [(4, 2), (8, 4)]
+    assert [(point.batch_size, point.batch_per_dp_rank) for point in report.points] == [(4, 2), (8, 4)]
+    assert all((point.itl_s if decode else point.ttft_s) > 0 for point in report.points)
