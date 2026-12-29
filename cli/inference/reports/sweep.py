@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
@@ -138,6 +139,27 @@ def point_from_runtime(
     )
 
 
+@contextmanager
+def _batch_requests(runner, user_input):
+    """Bind batch-dependent metrics and requests only for this inference."""
+    config = getattr(runner, "user_input", user_input)
+    original_size = config.num_queries
+    requests = [user_input.get_request_info()]
+    # A template wrapper delegates reads but an assignment would shadow its inner runner.
+    owns_default = "request_info_default" in vars(runner)
+    original_requests = getattr(runner, "request_info_default", None)
+    try:
+        config.num_queries = user_input.num_queries
+        runner.request_info_default = requests
+        yield requests
+    finally:
+        config.num_queries = original_size
+        if owns_default:
+            runner.request_info_default = original_requests
+        else:
+            vars(runner).pop("request_info_default", None)
+
+
 def sweep_loaded_runner(
     runner,
     user_input,
@@ -165,21 +187,23 @@ def sweep_loaded_runner(
         if before_batch is not None:
             before_batch(batch_size)
             user_input.chrome_trace = getattr(original_user_input, "chrome_trace", None)
-        runner.request_info_default = [user_input.get_request_info()]
         captured: dict[str, Any] = {}
 
         def _observe(runtime, captured=captured):
             captured["runtime"] = runtime
 
         logger.info("Simulating batch_size=%s", batch_size)
-        if run_batch is None:
-            metrics = runner.run_inference(generate_inputs_func=generate_inputs, runtime_observer=_observe)
-        else:
-            metrics = run_batch(batch_size, _observe)
-        if show_metrics:
-            metrics.print_info()
-        if after_batch is not None:
-            after_batch(batch_size, metrics)
+        with _batch_requests(runner, user_input) as requests:
+            if run_batch is None:
+                metrics = runner.run_inference(
+                    requests=requests, generate_inputs_func=generate_inputs, runtime_observer=_observe
+                )
+            else:
+                metrics = run_batch(batch_size, _observe)
+            if show_metrics:
+                metrics.print_info()
+            if after_batch is not None:
+                after_batch(batch_size, metrics)
         runtime = captured.get("runtime")
         if runtime is None:
             raise RuntimeError(f"batch {batch_size} finished without a runtime")

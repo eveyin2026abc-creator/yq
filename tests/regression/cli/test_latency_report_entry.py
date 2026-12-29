@@ -228,3 +228,84 @@ def test_auto_html_path_skips_existing_reports(tmp_path, monkeypatch):
         path = Path(text_generate.auto_html_path(args, "batch-latency"))
     assert path.parent == tmp_path
     assert re.fullmatch(r"qwen3_dense_0_6b-decode-batch-latency-\d{8}-\d{6}-2\.html", path.name)
+
+
+@pytest.mark.parametrize("template", [False, True], ids=["native", "template"])
+def test_sweep_executes_each_batch_and_prints_its_tps(template, monkeypatch, capsys):
+    import torch
+
+    from cli.inference.reports.sweep import sweep_loaded_runner
+    from template_engine import template_graph
+    from template_engine.capture_ops import CapturedOp
+    from template_engine.runner_bridge import TemplateBackedModelRunner
+    from tensor_cast.core import input_generator
+    from tensor_cast.core.model_runner import ModelRunner
+    from tensor_cast.core.user_config import UserInputConfig
+
+    args = text_generate.arg_parse(
+        [
+            MODEL,
+            "--device",
+            "TEST_DEVICE",
+            "--num-queries",
+            "1",
+            "4",
+            "--query-length",
+            "1",
+            "--num-hidden-layers-override",
+            "1",
+            "--prefill",
+            "--html-file",
+        ]
+    )
+    config = UserInputConfig.from_args(args)
+    runner = ModelRunner(config)
+    original = runner.request_info_default
+    generated = []
+    received = []
+    generate_inputs = input_generator.generate_inputs
+
+    def record_inputs(model, requests, **kwargs):
+        received.append(requests[0].concurrency)
+        return generate_inputs(model, requests, **kwargs)
+
+    def generate(_graph, params, *, return_ops):
+        generated.append(params["B"])
+        x = torch.empty((params["B"], 4096), device="meta")
+        return {"ops": [CapturedOp("aten.neg.default", (x,), {}, torch.empty_like(x))], "source": "template_graph"}
+
+    monkeypatch.setattr(input_generator, "generate_inputs", record_inputs)
+    if template:
+        runner = TemplateBackedModelRunner(runner)
+        monkeypatch.setattr(runner, "_get_graph", lambda: {})
+        monkeypatch.setattr(template_graph, "generate", generate)
+
+    report = sweep_loaded_runner(runner, config, args.num_query_sweep, show_metrics=True)
+    stdout = capsys.readouterr().out
+    assert received == [1, 4]
+    assert generated == ([1, 4] if template else [])
+    assert re.findall(r"Number of Queries per DP rank: (\d+)", stdout) == ["1", "4"]
+    expected = [f"{batch / point.latency_s:.4g}" for batch, point in zip((1, 4), report.points, strict=True)]
+    assert re.findall(r"\[analytic\] TPS/Device: (\S+)", stdout) == expected
+    assert runner.user_input.num_queries == 1
+    assert runner.request_info_default is original
+
+
+def test_sweep_restores_runner_after_failed_inference():
+    from types import SimpleNamespace
+
+    from cli.inference.reports.sweep import sweep_loaded_runner
+
+    config = SimpleNamespace(num_queries=1, get_request_info=lambda: object())
+    original = [object()]
+
+    def fail(**kwargs):
+        assert config.num_queries == 4
+        assert kwargs["requests"] is runner.request_info_default
+        raise RuntimeError("failed batch")
+
+    runner = SimpleNamespace(user_input=config, request_info_default=original, run_inference=fail)
+    with pytest.raises(RuntimeError, match="failed batch"):
+        sweep_loaded_runner(runner, config, [4])
+    assert config.num_queries == 1
+    assert runner.request_info_default is original
