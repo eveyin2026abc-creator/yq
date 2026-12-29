@@ -322,3 +322,10 @@ def test_no_per_rank_batch_omits_command():
     )
     assert "not divisible" in report.points[0].error
     assert "--num-queries" not in render_strategy_html(report)
+
+
+def test_strategy_header_shows_phase_lengths():
+    report = StrategyLatencyReport("model", "TEST_DEVICE", 2048, [1], [StrategySpec("TP1")], [])
+    header = render_strategy_html(report).split("</header>")[0]
+    assert "TTFT Query 2,048 · Context 0" in header
+    assert "ITL Query 1 · Context 2,048" in header

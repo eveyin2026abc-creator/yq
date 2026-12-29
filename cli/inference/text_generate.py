@@ -26,13 +26,8 @@ from cli.logo import print_logo
 from cli.registry.argparse_adapter import build_argparser, parse_module_args
 from cli.registry.datatypes import Param, ValidatorRef
 from cli.registry.modules import get_spec
-from cli.registry.modules.text_generate import (
-    EXPORT_OP_EFFICIENCY,
-    OP_EFFICIENCY_MATCH,
-    OP_EFFICIENCY_PROFILE,
-    STRATEGY_SPEC,
-    separate_batch_model,
-)
+from cli.registry.modules.text_generate import EXPORT_OP_EFFICIENCY, OP_EFFICIENCY_MATCH, OP_EFFICIENCY_PROFILE
+from cli.registry.modules.text_generate import STRATEGY_SPEC, separate_batch_model
 from cli.registry.validators import pp_layer_partitions
 from cli.spec_cli import configure_std_logging
 from tensor_cast import config, device_profiles  # noqa: F401
@@ -119,16 +114,10 @@ def arg_parse(argv=None):
             result = validate_plugin(plugin_path)
             if not result:
                 parser.error(f"--fusion-plugin {plugin_path}: validation failed at {result.layer}: {result.detail}")
-    _normalize_num_queries(args)
-    return args
-
-
-def _normalize_num_queries(args) -> None:
-    """Keep ``num_queries`` as one integer and remember a multi-batch sweep."""
     raw = args.num_queries
-    sizes = list(raw) if isinstance(raw, list) else [raw]
-    args.num_query_sweep = sizes
-    args.num_queries = sizes[0]
+    args.num_query_sweep = raw if isinstance(raw, list) else [raw]
+    args.num_queries = args.num_query_sweep[0]
+    return args
 
 
 def _scoped_output_path(path: str | None, batch_size: int, multiple: bool, occurrence: int = 1) -> str | None:
@@ -302,8 +291,7 @@ def _run_strategy_cli(raw_argv):
     args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
     if args.output is None:
         args.output = auto_html_path(args, "strategy-latency")
-    command = format_text_generate_command(raw_argv)
-    return run_strategy_report(args, command, parser, html_only=True)
+    return run_strategy_report(args, format_text_generate_command(raw_argv), parser, html_only=True)
 
 
 def main():

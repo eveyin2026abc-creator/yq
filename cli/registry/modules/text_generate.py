@@ -55,11 +55,7 @@ NUM_QUERIES = Param(
     min=1,
     group="Request",
     cli_metavar="<N>",
-    cli_help=(
-        "Batch size: number of parallel queries. Pass one integer for a single run, "
-        "or several integers such as 1 2 4 8 to simulate each batch. "
-        "Several batches require --html-file."
-    ),
+    cli_help="Parallel queries per run. Multiple batch sizes (e.g. 1 2 4 8) require --html-file.",
 )
 
 QUERY_LENGTH = Param(

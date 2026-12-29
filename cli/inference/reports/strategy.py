@@ -600,13 +600,21 @@ def render_strategy_html(report: StrategyLatencyReport, *, download_name: str = 
         if metric in report.metrics
     )
     model = html.escape(report.model_id.rstrip("/").split("/")[-1])
-    context = "" if report.context_length is None else f" · Context {report.context_length:,}"
+    length, context = report.input_length, report.context_length
+    phases = []
+    if "ttft" in report.metrics:
+        phases.append(f"TTFT Query {length:,} · Context {context or 0:,}")
+    if "itl" in report.metrics:
+        base = 1 if context is None else length
+        queries = {s.num_mtp_tokens + 1 if s.num_mtp_tokens else base for s in report.strategies}
+        query = "/".join(f"{q:,}" for q in sorted(queries or {base}))
+        phases.append(f"ITL Query {query} · Context {length if context is None else context:,}")
     return f"""<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
 <title>{model} · 多切分策略性能对比</title><style>{_CHART_STYLE}</style></head>
 <body><main>
 <header class='toolbar'><div><h1>{model} · 多切分策略性能对比</h1>
-<p class='meta'>{html.escape(report.device)} · Query {report.input_length:,}{context} Token · {len(report.strategies)} 种策略 · {len(report.batch_sizes)} 个 Batch</p>
+<p class='meta'>{html.escape(report.device)} · {' · '.join(phases)} Token · {len(report.strategies)} 种策略 · {len(report.batch_sizes)} 个 Batch</p>
 </div><button id='download' data-name='{html.escape(download_name, quote=True)}'>下载 HTML</button></header>
 {command}
 <section class='card'>

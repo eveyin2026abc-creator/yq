@@ -333,3 +333,21 @@ def test_missing_metrics_are_not_zero_samples(missing):
     config = SimpleNamespace(get_request_info=lambda: object())
     with pytest.raises(ValueError, match=missing):
         sweep_loaded_runner(SimpleNamespace(), config, [1], run_batch=run_batch)
+
+
+def test_dp_callback_matches_builtin_batch():
+    from tensor_cast.core.input_generator import generate_inputs
+    from tensor_cast.core.model_runner import ModelRunner
+    from tensor_cast.core.user_config import UserInputConfig
+
+    model = "tests/assets/model_config/qwen3_dense_0_6b"
+    config = UserInputConfig(model_id=model, query_len=1, dp_size=2, world_size=2, num_hidden_layers_override=1)
+    runner = ModelRunner(config)
+
+    def callback(batch, observe):
+        assert runner.request_info_default[0].concurrency == batch * 2
+        return runner.run_inference(generate_inputs_func=generate_inputs, runtime_observer=observe)
+
+    builtin = sweep_loaded_runner(runner, config, [2, 4], batches_are_per_rank=True)
+    custom = sweep_loaded_runner(runner, config, [2, 4], batches_are_per_rank=True, run_batch=callback)
+    assert [p.latency_s for p in custom.points] == [p.latency_s for p in builtin.points]

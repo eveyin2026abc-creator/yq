@@ -204,6 +204,7 @@ def sweep_loaded_runner(
                     requests=requests, generate_inputs_func=generate_inputs, runtime_observer=_observe
                 )
             else:
+                runner.request_info_default = requests
                 metrics = run_batch(batch_size, _observe)
             if show_metrics:
                 metrics.print_info()
