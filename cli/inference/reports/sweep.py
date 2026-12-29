@@ -195,7 +195,7 @@ def sweep_loaded_runner(
         captured: dict[str, Any] = {}
 
         def _observe(runtime, captured=captured):
-            captured["runtime"] = runtime
+            captured.setdefault("events", []).extend(runtime.event_list)
 
         logger.info("Simulating batch_size=%s", batch_size)
         with _batch_requests(runner, user_input, per_rank=batches_are_per_rank) as requests:
@@ -210,8 +210,8 @@ def sweep_loaded_runner(
                 metrics.print_info()
             if after_batch is not None:
                 after_batch(batch_size, metrics)
-        runtime = captured.get("runtime")
-        if runtime is None:
+        events = captured.get("events")
+        if events is None:
             raise RuntimeError(f"batch {batch_size} finished without a runtime")
         model_name = metrics.perf_model_name or model_name
         latency = metrics.execution_time_s.get(model_name)
@@ -225,7 +225,7 @@ def sweep_loaded_runner(
             batch_size,
             latency_s,
             metrics.breakdowns,
-            runtime.event_list,
+            events,
             model_name,
         )
         point.memory_available_gb = available

@@ -72,38 +72,22 @@ MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影�
 
 #### 生成离线 HTML 报告
 
-想看一个模型随并发变化的时延，使用整网报告。想比较指定的并行方案，使用多策略报告。想让优化器搜索配置并比较硬件，参见[多设备吞吐对比](msmodeling_throughput_optimizer_user_guide.md#多设备-html-散点图)。
-
-在仓库根目录运行以下示例。`--html-file` 后的路径和文件名可自定，扩展名为 `.html`。图表数据已内嵌，只需分享这一个文件。命令写完报告后即退出。用浏览器直接打开 HTML，无需启动服务。该选项不会额外写入同名 JSON，也不改变显式指定的 Trace 等导出。`--html-file [FILE]` 中的 FILE 可填相对或绝对路径。只写 `--html-file` 时，当前目录会生成 `模型-阶段-batch-latency-时间戳.html` 或 `模型-阶段-strategy-latency-时间戳.html`，默认在终端显示完整路径。时间戳格式为 `YYYYMMDD-HHMMSS`，自动命名遇到已有文件时追加 `-1`、`-2` 等序号。
-
-##### 查看整网和算子时延
-
-`--num-queries 1 2 4 8` 表示分别模拟 1、2、4、8 个并发请求。传入多个值时必须指定 `--html-file`。普通单批次可省略该选项。多策略模式省略整个选项时写入 `latency-trend.html`。
-
-同一轮扫描中，重复批次的 Trace、算子效率工作簿和实测指标按出现次数编号，例如 `ops.batch1.xlsx`、`ops.batch1-2.xlsx`。普通报告和固定策略报告的 `--quantize-linear-action` 均默认为 `W8A8_DYNAMIC`。
+从仓库根目录运行下列示例，分别生成整网时延和固定策略报告。报告内嵌数据，可直接用浏览器打开，不启动服务或另存同名 JSON。跨设备搜索参见[多设备吞吐对比](msmodeling_throughput_optimizer_user_guide.md#多设备-html-散点图)。
 
 ```bash
-msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
-  --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
-  --decode --device TEST_DEVICE --dump-op-bound-results --html-file decode.html
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b --num-queries 1 2 4 8 --query-length 1 --context-length 4096 --decode --device TEST_DEVICE --dump-op-bound-results --html-file decode.html
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b --num-queries 1 2 4 8 --query-length 1024 --strategy "tp=1;tp=2" --device TEST_DEVICE --html-file strategies.html
 ```
 
-1. **吞吐与时延**。首图对比单用户速度和单卡吞吐。取消“只看最优点”可显示全部有效点。显存不足（OOM）或缺少时延的点不参与比较。
-2. **整网时延**。横轴为批次大小，纵轴为调度后的设备执行时间（ms）。点击圆点查看瓶颈和剩余显存，红色区域表示显存不足。
-3. **关键算子**。每条线表示同一算子、同一输入形状分组的单次平均耗时。点击右侧算子可单独查看。只有一个点表示该分组只出现在一个批次，调用次数另计。
+- `--html-file [FILE]` 支持相对或绝对路径。仅传选项时在当前目录生成 `模型-阶段-batch-latency-时间戳.html`（策略报告使用 `strategy-latency`），时间戳格式为 `YYYYMMDD-HHMMSS`。并发重名时自动追加 `-1`、`-2` 等序号，默认打印完整路径。显式指定的同名文件会被覆盖。
+- `--num-queries 1 2 4 8` 表示分别模拟 1、2、4、8 个并发请求。传入多个值时必须指定 `--html-file`。普通单批次可省略该选项。多策略模式省略整个选项时写入 `latency-trend.html`。
+- 同一轮扫描中，重复批次的 Trace、算子效率工作簿和实测指标按出现次数编号，例如 `ops.batch1.xlsx`、`ops.batch1-2.xlsx`。普通报告和固定策略报告的 `--quantize-linear-action` 均默认为 `W8A8_DYNAMIC`。
+- 点击整网时延图查看瓶颈与剩余显存。取消“只看最优点”可显示全部有效点。关键算子按输入形状分组，跨流水级汇总调用次数并展示单次平均耗时。
 
 ##### 对比指定的并行策略
 
-用英文分号分隔策略，逗号分隔同一策略的参数。请用引号包住整组策略，如 `--strategy "tp=1;tp=2,ep=2"`。也可以重复传入 `--strategy`，两种写法可混用。空策略、重名或非法并行配置会在仿真前报错。总卡数为 TP × PP × DP，EP 必须整除每个流水级的卡数（总卡数 ÷ PP）。例如 TP4、PP4、DP1 可用 EP4，不能用 EP16。全局批次不能被 DP 整除时，仅标记该采样点。策略中的 DCP 表示解码上下文并行，默认值 1 表示关闭。DCP 复用 TP 设备，其值必须能整除 TP。
-
-```bash
-msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
-  --num-queries 1 2 4 8 --query-length 1024 \
-  --strategy "tp=1;tp=2" --device TEST_DEVICE --html-file strategies.html
-```
-
-每次选择一种设备型号和一个阶段。上例默认跑 Prefill，展示首 Token 时延（TTFT）。显式传 `--prefill` 效果相同。改为 `--decode --query-length 1 --context-length 1024` 可查看生成间隔（ITL），请另存为 `decode-strategies.html`。
-- `--query-length` 必填，表示本次新增 Token 数。`--context-length` 表示已有上下文，默认 0。两阶段均可同时指定这两个长度。`--prefill` 与 `--decode` 互斥。MTP 解码按推测 Token 数加 1 对齐单步长度。
+- 用英文分号分隔策略，逗号分隔同一策略的参数。请用引号包住整组策略，如 `--strategy "tp=1;tp=2,ep=2"`。也可以重复传入 `--strategy`，两种写法可混用。空策略、重名或非法并行配置会在仿真前报错。总卡数为 TP × PP × DP，EP 必须整除每个流水级的卡数（总卡数 ÷ PP）。例如 TP4、PP4、DP1 可用 EP4，不能用 EP16。全局批次不能被 DP 整除时，仅标记该采样点。策略中的 DCP 表示解码上下文并行，默认值 1 表示关闭。DCP 复用 TP 设备，其值必须能整除 TP。
+- 每次选择一种设备型号和一个阶段。上例默认跑 Prefill，展示首 Token 时延（TTFT）。显式传 `--prefill` 效果相同。改为 `--decode --query-length 1 --context-length 1024` 可查看生成间隔（ITL），请另存为 `decode-strategies.html`。 `--query-length` 必填，表示本次新增 Token 数。`--context-length` 表示已有上下文，默认 0。两阶段均可同时指定这两个长度。`--prefill` 与 `--decode` 互斥。MTP 解码按推测 Token 数加 1 对齐单步长度。
 - 点击策略筛选图表与明细。SLA 输入框用于标记超时区域，TTFT 用 ms，ITL 用 ms/token。清空或刷新可取消标注，不影响仿真。
 - Decode 单卡输出吞吐为 `1000 × 全局批次 ÷ ITL（ms）÷ 卡数`。策略报告的 ITL 已考虑 MTP 平均产出。整网报告在多 Token 步缺少平均产出时只展示步速。
 - Prefill 单卡输入吞吐为 `全局批次 × 输入长度 ÷ 执行秒数 ÷ 卡数`，策略报告使用模型侧 TTFT。吞吐估算不含服务排队开销。选择每美元 Token 数时，在页面输入每卡每小时的美元成本。

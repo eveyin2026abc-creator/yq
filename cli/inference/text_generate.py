@@ -289,8 +289,6 @@ def _run_strategy_cli(raw_argv):
     if sum(arg.split("=", 1)[0] == "--device" for arg in raw_argv) > 1:
         parser.error("Pass --device once; use throughput-optimizer for multiple devices")
     args = parse_module_args(STRATEGY_SPEC, parser, separate_batch_model(raw_argv))
-    if args.output is None:
-        args.output = auto_html_path(args, "strategy-latency")
     return run_strategy_report(args, format_text_generate_command(raw_argv), parser, html_only=True)
 
 

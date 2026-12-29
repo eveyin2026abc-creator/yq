@@ -420,3 +420,25 @@ def test_repeated_batch_metrics_use_same_suffix_as_trace():
                 assert config.chrome_trace == f"trace.batch{label}.json"
                 export.assert_called_with(runner, f"metrics.batch{label}.json")
     assert config.chrome_trace == "trace.json"
+
+
+def test_pipeline_operator_calls_match_both_trace_stages(tmp_path):
+    trace = tmp_path / "stages.json"
+    opts = "--num-queries 1 --query-length 8 --num-devices 2 --pp-size 2 --num-hidden-layers-override 2".split()
+    report = run_report(tmp_path / "pp2.html", *opts, "--chrome-trace-file", str(trace))
+    events = json.loads(trace.read_text(encoding="utf-8"))["traceEvents"]
+    calls = [e for e in events if e["ph"] == "X" and "static_quant_linear" in e["name"]]
+    assert {e["tid"] for e in calls} == {0, 1}
+    ops = report["points"][0]["operators"]
+    assert sum(op["calls"] for op in ops if "static_quant_linear" in op["name"]) == len(calls)
+
+
+def test_concurrent_auto_reports_keep_both_contents(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = str(tmp_path / "report.html")
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(text_generate.write_html, path, value, auto=True) for value in ("first", "second")]
+        for job in jobs:
+            job.result()
+    assert {p.read_text(encoding="utf-8") for p in tmp_path.glob("*.html")} == {"first", "second"}

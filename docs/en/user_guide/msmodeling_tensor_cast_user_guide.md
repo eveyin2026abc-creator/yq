@@ -72,38 +72,22 @@ For MoE models, you can use `--quantize-non-expert-linear-action` to specify an 
 
 #### Generate an offline HTML report
 
-Use the network report to see how latency changes with batch size. Use the strategy report to compare specific parallel configurations. To search for configurations across hardware profiles, see [multi-device throughput](msmodeling_throughput_optimizer_user_guide.md#multi-device-html-scatter-plots).
-
-Run the examples from the repository root. Choose any output path ending in `.html` after `--html-file`. All chart data is embedded, so you only need to share the HTML file. The command exits after writing the report. Open the HTML directly in a browser. No server is required. The option writes no companion JSON and leaves explicit exports such as traces unchanged. In `--html-file [FILE]`, FILE accepts a relative or absolute path. Pass `--html-file` alone to write `<model>-<phase>-batch-latency-<timestamp>.html` or `<model>-<phase>-strategy-latency-<timestamp>.html` in the current directory. The terminal shows the full path by default. The timestamp uses `YYYYMMDD-HHMMSS`. If the generated name already exists, a suffix such as `-1` or `-2` is added.
-
-##### Inspect network and operator latency
-
-`--num-queries 1 2 4 8` simulates four separate batches of 1, 2, 4, and 8 concurrent requests. Multiple values require `--html-file`. It is optional for a single network batch. Strategy mode writes `latency-trend.html` when the entire option is omitted.
-
-Within one sweep, repeated batches receive numbered trace, operator workbook, and profiling output files, such as `ops.batch1.xlsx` and `ops.batch1-2.xlsx`. Both network and fixed-strategy reports default to `--quantize-linear-action W8A8_DYNAMIC`.
+Run these network and fixed-strategy examples from the repository root. Open the self-contained HTML in a browser. No server or companion JSON is needed. For hardware comparisons, see [multi-device throughput](msmodeling_throughput_optimizer_user_guide.md#multi-device-html-scatter-plots).
 
 ```bash
-msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
-  --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \
-  --decode --device TEST_DEVICE --dump-op-bound-results --html-file decode.html
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b --num-queries 1 2 4 8 --query-length 1 --context-length 4096 --decode --device TEST_DEVICE --dump-op-bound-results --html-file decode.html
+msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b --num-queries 1 2 4 8 --query-length 1024 --strategy "tp=1;tp=2" --device TEST_DEVICE --html-file strategies.html
 ```
 
-1. **Throughput and latency**. The first chart compares per-user speed and per-device throughput. Clear the optimal-point filter to show all valid points. It excludes out-of-memory (OOM) samples and samples without latency.
-2. **Network latency**. The horizontal axis shows batch size and the vertical axis shows scheduled device execution time in milliseconds. Select a point to inspect the bottleneck and available memory. Red shading indicates OOM.
-3. **Key operators**. Each line shows the mean duration per call for one operator and input shape group. Select a group on the right to isolate it. A single point means the group appeared at only one batch size. Call count is separate.
+- `--html-file [FILE]` accepts relative and absolute paths. Pass the flag alone to create `<model>-<phase>-batch-latency-<timestamp>.html` in the current directory. Strategy reports use `strategy-latency`. Timestamps use `YYYYMMDD-HHMMSS`. Concurrent exports add suffixes such as `-1` and `-2` on collision. The full path is printed by default. An explicit path overwrites the named file.
+- `--num-queries 1 2 4 8` simulates four separate batches of 1, 2, 4, and 8 concurrent requests. Multiple values require `--html-file`. It is optional for a single network batch. Strategy mode writes `latency-trend.html` when the entire option is omitted.
+- Within one sweep, repeated batches receive numbered trace, operator workbook, and profiling output files, such as `ops.batch1.xlsx` and `ops.batch1-2.xlsx`. Both network and fixed-strategy reports default to `--quantize-linear-action W8A8_DYNAMIC`.
+- Select a network latency point for bottlenecks and remaining memory. Disable the best-only filter for all valid points. Operator groups show mean time per call and total calls across pipeline stages for each input shape.
 
 ##### Compare fixed parallel strategies
 
-Quote the list, using semicolons between strategies and commas between fields, as in `--strategy "tp=1;tp=2,ep=2"`. You can also repeat `--strategy` or mix both forms. Empty entries, duplicate names and invalid parallel sizes fail before simulation. The device count is TP × PP × DP. EP must divide the number of devices per pipeline stage (device count ÷ PP). For example, TP4, PP4 and DP1 allow EP4 but exclude EP16. A global batch not divisible by DP affects only that point. Decode context parallelism (DCP) reuses TP devices. Its size must divide the TP size. The default of 1 disables DCP.
-
-```bash
-msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
-  --num-queries 1 2 4 8 --query-length 1024 \
-  --strategy "tp=1;tp=2" --device TEST_DEVICE --html-file strategies.html
-```
-
-Choose one device profile and one phase. The example defaults to Prefill (TTFT), equivalent to specifying `--prefill`. For ITL, replace the length option with `--decode --query-length 1 --context-length 1024` and save to `decode-strategies.html`.
-- Both phases accept the required new token count (`--query-length`) and prior context (`--context-length`, default 0). The phase flags are mutually exclusive. MTP aligns the Decode query length to the draft token count plus one.
+- Quote the list, using semicolons between strategies and commas between fields, as in `--strategy "tp=1;tp=2,ep=2"`. You can also repeat `--strategy` or mix both forms. Empty entries, duplicate names and invalid parallel sizes fail before simulation. The device count is TP × PP × DP. EP must divide the number of devices per pipeline stage (device count ÷ PP). For example, TP4, PP4 and DP1 allow EP4 but exclude EP16. A global batch not divisible by DP affects only that point. Decode context parallelism (DCP) reuses TP devices. Its size must divide the TP size. The default of 1 disables DCP.
+- Choose one device profile and one phase. The example defaults to Prefill (TTFT), equivalent to specifying `--prefill`. For ITL, replace the length option with `--decode --query-length 1 --context-length 1024` and save to `decode-strategies.html`. Both phases accept the required new token count (`--query-length`) and prior context (`--context-length`, default 0). The phase flags are mutually exclusive. MTP aligns the Decode query length to the draft token count plus one.
 - Select a strategy to filter the chart and table. Enter an optional SLA in ms for TTFT or ms/token for ITL. Clear the field or reload to reset the highlight without affecting simulation.
 - Decode output tokens per second per device equal `1000 × global batch / ITL_ms / device count`. Strategy ITL accounts for MTP acceptance. For multi-token steps without an accepted-token estimate, network reports show step rate only.
 - Prefill input tokens per second per device equal `global batch × input length / execution seconds / device count`. Strategy reports use model-side TTFT. Estimates exclude service queuing. For tokens per dollar, enter the hourly cost in USD per device.

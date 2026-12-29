@@ -25,7 +25,7 @@ from pathlib import Path
 from cli.inference.reports.output import emit_report
 from cli.inference.reports.strategy import render_strategy_html
 from cli.inference.reports.sweep import StrategySpec, run_strategy_comparison
-from cli.utils import write_html
+from cli.utils import auto_html_path, write_html
 
 
 def _strategy_from_mapping(values: dict, *, default_name: str | None = None) -> StrategySpec:
@@ -118,7 +118,8 @@ def _export(args, command, parser, strategies, *, html_only=False):
         metrics=["itl" if args.decode else "ttft"],
     )
     if html_only:
-        write_html(args.output, render_strategy_html(report, download_name=Path(args.output).name), auto=True)
+        output = args.output or auto_html_path(args, "strategy-latency")
+        write_html(output, render_strategy_html(report, download_name=Path(output).name), auto=args.output is None)
     else:
         emit_report(report, args.output, parser)
     return 0
