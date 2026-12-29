@@ -97,6 +97,7 @@ class StrategyLatencyReport:
     command: str = ""
     metrics: Sequence[str] = ("ttft", "itl")
     context_length: Optional[int] = None
+    num_hidden_layers: Optional[int] = None
 
 
 def _classified_share(breakdowns: dict[str, dict[str, float]], model_name: str) -> BoundShare:
@@ -417,5 +418,6 @@ def run_strategy_comparison(
         itl_sla_ms=itl_sla_ms,
         command=command,
         metrics=requested_metrics,
+        num_hidden_layers=num_hidden_layers,
         context_length=context_length,
     )

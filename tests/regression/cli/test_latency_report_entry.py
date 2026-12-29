@@ -353,3 +353,27 @@ def test_strategy_dp2_splits_global_batch_once(metric, decode, monkeypatch):
     assert metrics == [(4, 2), (8, 4)]
     assert [(point.batch_size, point.batch_per_dp_rank) for point in report.points] == [(4, 2), (8, 4)]
     assert all((point.itl_s if decode else point.ttft_s) > 0 for point in report.points)
+
+
+@pytest.mark.parametrize("phase", ["prefill", "decode"])
+def test_strategy_replay_preserves_global_batch_and_latency(tmp_path, phase):
+    import html
+    import shlex
+
+    options = f"--strategy DP2:tp=1,dp=2 --num-queries 3 4 8 --query-length 1 --{phase}".split()
+    path = tmp_path / "strategy.html"
+    report = run_report(path, *options)
+    commands = path.read_text(encoding="utf-8").split("class='base-commands'", 1)[1]
+    argv = shlex.split(html.unescape(commands.split("<pre>", 1)[1].split("</pre>", 1)[0]))
+    args = text_generate.arg_parse(argv[3:])
+    assert args.num_query_sweep == [4, 8]
+    assert args.dp_size == 2
+    replay = tmp_path / "replay.html"
+    argv[argv.index("--html-file") + 1] = str(replay)
+    result = run_cli_main(main, argv[1:], prog="msmodeling")
+    assert result.returncode == 0, result.stderr
+    payload = re.search(r"""id=["']report-data["']>(.*?)</script>""", replay.read_text(encoding="utf-8"), re.DOTALL)
+    points = json.loads(payload[1])["points"]
+    metric = "ttft_ms" if phase == "prefill" else "itl_ms"
+    expected = [(p["batch_size"], p[metric]) for p in report["points"] if not p["error"]]
+    assert [(p["batch_size"], p["latency_ms"]) for p in points] == expected

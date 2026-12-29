@@ -197,11 +197,14 @@ def _table(report: StrategyLatencyReport) -> str:
 def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
     commands = []
     for strategy in report.strategies:
-        batches = [str(batch // strategy.dp_size) for batch in report.batch_sizes if batch % strategy.dp_size == 0]
+        batches = [str(batch) for batch in report.batch_sizes if batch % strategy.dp_size == 0]
         if not batches:
             continue
         common = ["msmodeling", "inference", "text-generate", report.model_id, "--num-queries", *batches]
         common.extend(["--device", report.device, "--num-devices", str(strategy.num_devices)])
+        common.extend(["--quantize-linear-action", report.quantize_linear])
+        if report.num_hidden_layers is not None:
+            common.extend(["--num-hidden-layers-override", str(report.num_hidden_layers)])
         for axis in ("tp", "pp", "dp", "ep", "dcp"):
             common.extend([f"--{axis}-size", str(getattr(strategy, f"{axis}_size"))])
         if "ttft" in report.metrics:
@@ -234,7 +237,7 @@ def _base_text_generate_commands(report: StrategyLatencyReport) -> str:
     content = "".join(f"<h4>{html.escape(label)}</h4><pre>{html.escape(command)}</pre>" for label, command in commands)
     return (
         "<details class='base-commands'><summary>查看底层 text-generate 等价命令</summary>"
-        "<p>多策略命令只负责组织扫描；每个数据点仍复用 text-generate 仿真链路。DP 时 --num-queries 为每个 DP rank 的 batch。</p>"
+        "<p>多策略命令只负责组织扫描；每个数据点仍复用 text-generate 仿真链路。--num-queries 使用全局 batch，由仿真器按 DP 切分。</p>"
         + content
         + "</details>"
     )
