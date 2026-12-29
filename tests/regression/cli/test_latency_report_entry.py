@@ -74,7 +74,9 @@ def run_report(path, *options):
     assert f"msmodeling inference text-generate {MODEL}" not in result.stdout, (
         f"expected no command echo, got {result.stdout[:240]!r}"
     )
-    assert f"Wrote {path}" not in result.stdout, f"expected no report path on stdout, got {result.stdout[-240:]!r}"
+    assert "HTML report saved to " not in result.stdout, (
+        f"expected no report path on stdout, got {result.stdout[-240:]!r}"
+    )
     after = sibling.read_bytes() if sibling.exists() else None
     assert after == before, f"{sibling}: expected {before!r}, got {after!r}"
     html = path.read_text(encoding="utf-8")
@@ -216,7 +218,9 @@ def test_wheel_outside_source_tree_generates_decode_report(tmp_path, monkeypatch
     assert re.fullmatch(r"qwen3_dense_0_6b-decode-batch-latency-\d{8}-\d{6}\.html", files[0].name), (
         f"expected timestamp, got {files[0]}"
     )
-    assert f"Wrote {files[0]}" in result.stderr, f"expected log for {files[0]}, got {result.stderr!r}"
+    assert f"HTML report saved to {files[0].absolute()}" in result.stderr, (
+        f"expected log for {files[0]}, got {result.stderr!r}"
+    )
     html = files[0].read_text(encoding="utf-8")
     assert "整网执行时延" in html, f"expected 整网执行时延 in wheel output, got {html[:160]!r}"
 

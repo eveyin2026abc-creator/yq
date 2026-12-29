@@ -361,13 +361,14 @@ def write_html(output: str, html: str, *, auto: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(html, encoding="utf-8")
     logger = logging.getLogger(__name__)
-    logger.info("Wrote %s", path)
+    message = f"HTML report saved to {path.absolute()}"
+    logger.info(message)
     if (
         auto
         and not logger.isEnabledFor(logging.INFO)
         and not argv_has_option(sys.argv[1:], "--log-level", "--log_level", "-q", "--quiet")
     ):
-        print(f"Wrote {path}", file=sys.stderr)
+        print(message, file=sys.stderr)
 
 
 def argv_has_option(argv, *option_names: str) -> bool:
