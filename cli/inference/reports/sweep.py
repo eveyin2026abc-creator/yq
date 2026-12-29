@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 from cli.inference.reports.latency import BoundShare, LatencyReport, SweepPoint, aggregate_operators
+from cli.registry.shared import QUANTIZE_LINEAR_ACTION
 from tensor_cast.model_config import ParallelConfig
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,7 @@ class StrategyLatencyReport:
     strategies: Sequence[StrategySpec]
     points: Sequence[StrategyLatencyPoint]
     performance_model: str = "analytic"
-    quantize_linear: str = "DISABLED"
+    quantize_linear: str = QUANTIZE_LINEAR_ACTION.default.value
     ttft_sla_ms: Optional[float] = None
     itl_sla_ms: Optional[float] = None
     command: str = ""
@@ -316,7 +317,7 @@ def run_strategy_comparison(
     input_length: int,
     strategies: Sequence[StrategySpec],
     device: str = "TEST_DEVICE",
-    quantize_linear: str = "DISABLED",
+    quantize_linear: str = QUANTIZE_LINEAR_ACTION.default.value,
     performance_model: str = "analytic",
     num_hidden_layers: Optional[int] = None,
     ttft_sla_ms: Optional[float] = None,

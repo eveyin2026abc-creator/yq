@@ -80,6 +80,8 @@ Run the examples from the repository root. Choose any output path ending in `.ht
 
 `--num-queries 1 2 4 8` simulates four separate batches of 1, 2, 4, and 8 concurrent requests. Multiple values require `--html-file`. It is optional for a single network batch. Strategy mode writes `latency-trend.html` when the entire option is omitted.
 
+Within one sweep, repeated batches receive numbered trace, operator workbook, and profiling output files, such as `ops.batch1.xlsx` and `ops.batch1-2.xlsx`. Both network and fixed-strategy reports default to `--quantize-linear-action W8A8_DYNAMIC`.
+
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \

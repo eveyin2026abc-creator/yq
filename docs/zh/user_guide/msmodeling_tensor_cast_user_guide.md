@@ -80,6 +80,8 @@ MoE 模型可使用 `--quantize-non-expert-linear-action` 为 attention 投影�
 
 `--num-queries 1 2 4 8` 表示分别模拟 1、2、4、8 个并发请求。传入多个值时必须指定 `--html-file`。普通单批次可省略该选项。多策略模式省略整个选项时写入 `latency-trend.html`。
 
+同一轮扫描中，重复批次的 Trace、算子效率工作簿和实测指标按出现次数编号，例如 `ops.batch1.xlsx`、`ops.batch1-2.xlsx`。普通报告和固定策略报告的 `--quantize-linear-action` 均默认为 `W8A8_DYNAMIC`。
+
 ```bash
 msmodeling inference text-generate tests/assets/model_config/qwen3_dense_0_6b \
   --num-queries 1 2 4 8 --query-length 1 --context-length 4096 \

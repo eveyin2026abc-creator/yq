@@ -17,6 +17,7 @@
 import json
 import logging
 import sys
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -130,13 +131,14 @@ def _normalize_num_queries(args) -> None:
     args.num_queries = sizes[0]
 
 
-def _scoped_output_path(path: str | None, batch_size: int, multiple: bool) -> str | None:
+def _scoped_output_path(path: str | None, batch_size: int, multiple: bool, occurrence: int = 1) -> str | None:
     """Keep one output path for a single run, and split files when several batches run."""
     if not path or not multiple:
         return path
 
     file = Path(path)
-    return str(file.with_name(f"{file.stem}.batch{batch_size}{file.suffix}"))
+    suffix = f"-{occurrence}" if occurrence > 1 else ""
+    return str(file.with_name(f"{file.stem}.batch{batch_size}{suffix}{file.suffix}"))
 
 
 def _export_empirical_metrics(model_runner, path: str | None) -> None:
@@ -235,18 +237,23 @@ class _BatchOutputs:
     workbook_path: str | None
 
     def __enter__(self):
+        self.occurrences = Counter()
         self.original_trace = getattr(self.user_input, "chrome_trace", None)
         return self
 
     def __exit__(self, exc_type, exc, tb):
         self.user_input.chrome_trace = self.original_trace
 
+    def _path(self, path: str | None, batch_size: int) -> str | None:
+        return _scoped_output_path(path, batch_size, self.multiple, self.occurrences[batch_size])
+
     def before_batch(self, batch_size: int) -> None:
-        self.user_input.chrome_trace = _scoped_output_path(self.original_trace, batch_size, self.multiple)
+        self.occurrences[batch_size] += 1
+        self.user_input.chrome_trace = self._path(self.original_trace, batch_size)
         _clear_empirical_metrics(self.runner)
 
     def after_batch(self, batch_size: int, _metrics) -> None:
-        path = _scoped_output_path(self.empirical_path, batch_size, self.multiple)
+        path = self._path(self.empirical_path, batch_size)
         _export_empirical_metrics(self.runner, path)
 
     def run_workbook_batch(self, batch_size: int, observe):
@@ -256,7 +263,7 @@ class _BatchOutputs:
             self.runner,
             generate_inputs,
             profile_path=self.profile_path,
-            export_path=_scoped_output_path(self.workbook_path, batch_size, self.multiple),
+            export_path=self._path(self.workbook_path, batch_size),
             runtime_observer=observe,
         )
 

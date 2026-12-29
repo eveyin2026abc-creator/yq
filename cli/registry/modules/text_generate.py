@@ -653,7 +653,7 @@ STRATEGY_SPEC = ModuleSpec(
         ),
         PREFILL,
         DECODE,
-        S.QUANTIZE_LINEAR_ACTION.override(default=S.QuantizeLinearAction.DISABLED, cli_dest="quantize_linear"),
+        S.QUANTIZE_LINEAR_ACTION.override(cli_dest="quantize_linear"),
         Param(name="performance-model", data_type="string", default="analytic", choices=["analytic"]),
         NUM_HIDDEN_LAYERS_OVERRIDE.override(cli_dest="num_hidden_layers"),
         HTML_FILE.override(

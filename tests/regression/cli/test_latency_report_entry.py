@@ -377,3 +377,46 @@ def test_strategy_replay_preserves_global_batch_and_latency(tmp_path, phase):
     metric = "ttft_ms" if phase == "prefill" else "itl_ms"
     expected = [(p["batch_size"], p[metric]) for p in report["points"] if not p["error"]]
     assert [(p["batch_size"], p["latency_ms"]) for p in points] == expected
+
+
+def test_repeated_batch_keeps_all_exports(tmp_path):
+    options = "--device TEST_DEVICE --prefill --query-length 16 --num-queries 1 4 1 1".split()
+    for flag, filename in [("--chrome-trace-file", "trace.json"), ("--export-op-efficiency", "ops.xlsx")]:
+        options.extend([flag, str(tmp_path / filename)])
+    report = run_report(tmp_path / "repeat.html", *options)
+    assert [p["batch_size"] for p in report["points"]] == [1, 4, 1, 1]
+    for label in ("1", "4", "1-2", "1-3"):
+        for name in (f"trace.batch{label}.json", f"ops.batch{label}.xlsx", f"ops.batch{label}.xlsx.json"):
+            assert (tmp_path / name).stat().st_size > 0
+
+
+@pytest.mark.parametrize("override", [None, "DISABLED"])
+@pytest.mark.parametrize("decode", [False, True], ids=["prefill", "decode"])
+def test_strategy_matches_network_quantization_and_latency(tmp_path, override, decode):
+    options = (
+        "--device TEST_DEVICE --decode --query-length 1 --context-length 32 --num-queries 1 2".split()
+        if decode
+        else list(PREFILL_BATCHES)
+    )
+    if override:
+        options.extend(["--quantize-linear-action", override])
+    network = run_report(tmp_path / "network.html", *options)
+    strategy = run_report(tmp_path / "strategy.html", *options, "--strategy", "tp=1")
+    assert strategy["quantize_linear"] == network["quantize_linear"] == (override or "W8A8_DYNAMIC")
+    metric = "itl_ms" if decode else "ttft_ms"
+    assert [p[metric] for p in strategy["points"]] == [p["latency_ms"] for p in network["points"]]
+
+
+def test_repeated_batch_metrics_use_same_suffix_as_trace():
+    from types import SimpleNamespace
+
+    runner = SimpleNamespace(perf_models=[])
+    config = SimpleNamespace(chrome_trace="trace.json")
+    with patch.object(text_generate, "_export_empirical_metrics") as export:
+        with text_generate._BatchOutputs(runner, config, True, "metrics.json", None, None) as outputs:
+            for batch, label in [(1, "1"), (4, "4"), (1, "1-2")]:
+                outputs.before_batch(batch)
+                outputs.after_batch(batch, None)
+                assert config.chrome_trace == f"trace.batch{label}.json"
+                export.assert_called_with(runner, f"metrics.batch{label}.json")
+    assert config.chrome_trace == "trace.json"
