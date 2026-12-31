@@ -1,0 +1,29 @@
+{
+  "date": "2027-01-01",
+  "today": "2027-01-01",
+  "runs": [
+    {
+      "log": "nightly-master-20270101-0400.log",
+      "label": "master",
+      "branch": "master",
+      "date": "2027-01-01",
+      "started": "2027-01-01 04:00",
+      "exit_code": 0,
+      "passed": 14891,
+      "failed": 0,
+      "errors": 0,
+      "duration_sec": 3866,
+      "coverage": {
+        "gate": "passed",
+        "line": 87.0,
+        "branch": 78.9
+      },
+      "failures": [],
+      "commit": "fc21a2507",
+      "ci_miss_reason": "",
+      "issue_numbers": [],
+      "issues": [],
+      "loop": "未建 issue"
+    }
+  ]
+}
