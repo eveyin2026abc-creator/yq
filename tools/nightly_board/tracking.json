@@ -521,6 +521,11 @@
       "commit": "fc21a2507",
       "issues": [],
       "ci_miss_reason": ""
+    },
+    "nightly-master-20270102-0400.log": {
+      "commit": "fc21a2507",
+      "issues": [],
+      "ci_miss_reason": ""
     }
   }
 }
